@@ -547,7 +547,7 @@ var API = {
       if (sb) {
         var today = getTodayFormatted();
         // Ambil data rekapitulasi sekolah (hingga 2000 baris) agar tanggal hari efektif sekolah selalu lengkap dan akurat
-        var rekapQuery = sb.from('absensi').select('*').order('created_at', { ascending: false }).limit(2000);
+        var rekapQuery = sb.from('absensi').select('*').order('created_at', { ascending: false }).limit(5000);
         if (search && search.trim() !== '') {
           rekapQuery = rekapQuery.ilike('nama_guru', '%' + search.trim() + '%');
         }

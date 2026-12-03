@@ -6,11 +6,17 @@ var DAARUL_ILMI_LOGO_BASE64 = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAA
  * ====================================================================
  */
 
+var NAMA_BULAN_INDO = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+var HARI_NAMA_INDO = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+var _initNowAdmin = new Date();
 var stateAdmin = {
   page: 1,
   limit: 10,
   search: '',
   range: 'bulanan',
+  selectedMonth: _initNowAdmin.getMonth(),
+  selectedYear: _initNowAdmin.getFullYear(),
   tab: 'monitoring',
   rekapViewMode: 'log',
   filterMonitoring: 'ALL',
@@ -177,7 +183,152 @@ function changePageAdmin(delta) {
   loadAdminData();
 }
 
+function initFilterBulanTahunOptions(extraRecords) {
+  var selBulan = document.getElementById('filterBulan');
+  var selTahun = document.getElementById('filterTahun');
+  var now = new Date();
+  var currentYear = now.getFullYear();
+
+  if (selBulan && selBulan.options.length === 0) {
+    NAMA_BULAN_INDO.forEach(function(nama, idx) {
+      var opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.innerText = nama;
+      if (idx === stateAdmin.selectedMonth) opt.selected = true;
+      selBulan.appendChild(opt);
+    });
+  } else if (selBulan) {
+    selBulan.value = String(stateAdmin.selectedMonth);
+  }
+
+  if (selTahun) {
+    var yearsMap = {};
+    for (var y = currentYear - 2; y <= currentYear + 1; y++) {
+      yearsMap[y] = true;
+    }
+    yearsMap[stateAdmin.selectedYear] = true;
+    if (Array.isArray(extraRecords)) {
+      extraRecords.forEach(function(r) {
+        var d = parseTanggalPresensi(r.tanggal);
+        if (d) yearsMap[d.getFullYear()] = true;
+      });
+    }
+    var yearsList = Object.keys(yearsMap).map(function(k) { return parseInt(k, 10); }).sort(function(a, b) { return b - a; });
+    selTahun.innerHTML = '';
+    yearsList.forEach(function(yr) {
+      var optY = document.createElement('option');
+      optY.value = String(yr);
+      optY.innerText = String(yr);
+      if (yr === stateAdmin.selectedYear) optY.selected = true;
+      selTahun.appendChild(optY);
+    });
+  }
+}
+
+function syncFilterBulanTahunVisibility() {
+  var elRange = document.getElementById('filterRange');
+  var currentRange = (elRange && elRange.value) ? elRange.value : (stateAdmin.range || 'bulanan');
+  var wrap = document.getElementById('wrapFilterBulanTahun');
+  var wrapBulan = document.getElementById('wrapFilterBulan');
+  var wrapTahun = document.getElementById('wrapFilterTahun');
+  if (!wrap) return;
+
+  if (currentRange === 'bulanan') {
+    wrap.className = 'grid grid-cols-2 gap-2';
+    wrap.classList.remove('hidden');
+    if (wrapBulan) wrapBulan.classList.remove('hidden');
+    if (wrapTahun) wrapTahun.classList.remove('hidden');
+  } else if (currentRange === 'tahunan') {
+    wrap.className = 'grid grid-cols-1 gap-2';
+    wrap.classList.remove('hidden');
+    if (wrapBulan) wrapBulan.classList.add('hidden');
+    if (wrapTahun) wrapTahun.classList.remove('hidden');
+  } else {
+    wrap.classList.add('hidden');
+  }
+}
+
+function getSelectedPeriod() {
+  var now = new Date();
+  var elBulan = document.getElementById('filterBulan');
+  var elTahun = document.getElementById('filterTahun');
+  var month = (elBulan && elBulan.value !== '') ? parseInt(elBulan.value, 10) : stateAdmin.selectedMonth;
+  var year = (elTahun && elTahun.value !== '') ? parseInt(elTahun.value, 10) : stateAdmin.selectedYear;
+  if (isNaN(month) || month < 0 || month > 11) month = now.getMonth();
+  if (isNaN(year)) year = now.getFullYear();
+
+  return {
+    month: month,
+    year: year,
+    monthName: NAMA_BULAN_INDO[month],
+    isCurrentMonth: (month === now.getMonth() && year === now.getFullYear()),
+    isCurrentYear: (year === now.getFullYear())
+  };
+}
+
+function formatTglIndo(d) {
+  var tgl = ('0' + d.getDate()).slice(-2);
+  return tgl + ' ' + NAMA_BULAN_INDO[d.getMonth()] + ' ' + d.getFullYear();
+}
+
+function buildRangePeriodInfo(currentRange, period) {
+  var now = new Date();
+  var labelPeriodeRekap = '';
+  var rangeFileSlug = currentRange;
+
+  if (currentRange === 'pekanan') {
+    var day = now.getDay();
+    var diff = (day + 6) % 7;
+    var monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff);
+    var friday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 4);
+    labelPeriodeRekap = 'Rekapan Mingguan: ' + formatTglIndo(monday) + ' – ' + formatTglIndo(friday);
+    rangeFileSlug = 'Mingguan_' + formatTglIndo(monday).replace(/\s+/g, '_') + '_sd_' + formatTglIndo(friday).replace(/\s+/g, '_');
+  } else if (currentRange === 'bulanan') {
+    var firstDay = new Date(period.year, period.month, 1);
+    var lastDay = new Date(period.year, period.month + 1, 0);
+    labelPeriodeRekap = 'Rekapan Bulanan: ' + formatTglIndo(firstDay) + ' – ' + formatTglIndo(lastDay);
+    rangeFileSlug = 'Bulanan_' + period.monthName + '_' + period.year;
+  } else if (currentRange === 'tahunan') {
+    labelPeriodeRekap = 'Rekapan Tahunan: 01 Januari ' + period.year + ' – 31 Desember ' + period.year;
+    rangeFileSlug = 'Tahunan_' + period.year;
+  } else if (currentRange === 'today') {
+    labelPeriodeRekap = 'Rekapan Harian: ' + HARI_NAMA_INDO[now.getDay()] + ', ' + formatTglIndo(now);
+    rangeFileSlug = 'Harian_' + formatTglIndo(now).replace(/\s+/g, '_');
+  } else {
+    labelPeriodeRekap = 'Rekapan Seluruh Data Presensi';
+    rangeFileSlug = 'Semua_Data';
+  }
+
+  return { label: labelPeriodeRekap, slug: rangeFileSlug };
+}
+
+function onFilterRangeChange() {
+  var elRange = document.getElementById('filterRange');
+  if (elRange) stateAdmin.range = elRange.value;
+  syncFilterBulanTahunVisibility();
+  stateAdmin.page = 1;
+  if (cachedRekapData && cachedRekapData.length > 0) {
+    renderRekapStatsAndTables(cachedRekapData, cachedGuruList, cachedIzinList);
+  }
+  loadAdminData();
+}
+
+function onFilterBulanTahunChange() {
+  var elBulan = document.getElementById('filterBulan');
+  var elTahun = document.getElementById('filterTahun');
+  if (elBulan && elBulan.value !== '') stateAdmin.selectedMonth = parseInt(elBulan.value, 10);
+  if (elTahun && elTahun.value !== '') stateAdmin.selectedYear = parseInt(elTahun.value, 10);
+  stateAdmin.page = 1;
+  if (cachedRekapData && cachedRekapData.length > 0) {
+    renderRekapStatsAndTables(cachedRekapData, cachedGuruList, cachedIzinList);
+  } else {
+    loadAdminData();
+  }
+}
+
 function loadAdminData() {
+  initFilterBulanTahunOptions(cachedRekapData);
+  syncFilterBulanTahunVisibility();
   var elRange = document.getElementById('filterRange');
   var elGuru = document.getElementById('filterGuru');
   if (elRange) stateAdmin.range = elRange.value;
@@ -482,10 +633,12 @@ function isTeacherIzinOnDate(teacherId, teacherName, dTarget, approvedIzinList) 
   return false;
 }
 
-function filterRecordsByRange(list, range) {
+function filterRecordsByRange(list, range, targetMonth, targetYear) {
   list = list || [];
   if (!range || range === 'all') return list;
   var now = new Date();
+  var useMonth = (typeof targetMonth === 'number' && !isNaN(targetMonth)) ? targetMonth : now.getMonth();
+  var useYear = (typeof targetYear === 'number' && !isNaN(targetYear)) ? targetYear : now.getFullYear();
   var todayStr = (('0' + now.getDate()).slice(-2)) + '/' + (('0' + (now.getMonth() + 1)).slice(-2)) + '/' + now.getFullYear();
 
   if (range === 'today') {
@@ -508,14 +661,14 @@ function filterRecordsByRange(list, range) {
   if (range === 'bulanan') {
     return list.filter(function(r) {
       var d = parseTanggalPresensi(r.tanggal);
-      return d && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+      return d && d.getMonth() === useMonth && d.getFullYear() === useYear;
     });
   }
 
   if (range === 'tahunan') {
     return list.filter(function(r) {
       var d = parseTanggalPresensi(r.tanggal);
-      return d && d.getFullYear() === now.getFullYear();
+      return d && d.getFullYear() === useYear;
     });
   }
 
@@ -644,12 +797,14 @@ function calculatePerGuruStats(rekapList, guruList, forcedHariEfektif, approvedI
   };
 }
 
-function calculateTriplePeriodStats(allRekapList, guruList, approvedIzinList) {
+function calculateTriplePeriodStats(allRekapList, guruList, approvedIzinList, targetMonth, targetYear) {
   allRekapList = allRekapList || [];
   guruList = guruList || [];
   approvedIzinList = approvedIzinList || cachedIzinList || [];
 
   var now = new Date();
+  var useMonth = (typeof targetMonth === 'number' && !isNaN(targetMonth)) ? targetMonth : now.getMonth();
+  var useYear = (typeof targetYear === 'number' && !isNaN(targetYear)) ? targetYear : now.getFullYear();
   var day = now.getDay();
   var diff = (day + 6) % 7;
   var monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff, 0, 0, 0, 0);
@@ -667,10 +822,10 @@ function calculateTriplePeriodStats(allRekapList, guruList, approvedIzinList) {
     if ((d >= monday && d <= sunday) || (d >= sevenDaysAgo && d <= now)) {
       listMinggu.push(r);
     }
-    if (d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) {
+    if (d.getMonth() === useMonth && d.getFullYear() === useYear) {
       listBulan.push(r);
     }
-    if (d.getFullYear() === now.getFullYear()) {
+    if (d.getFullYear() === useYear) {
       listTahun.push(r);
     }
   });
@@ -890,13 +1045,14 @@ function renderRekapStatsAndTables(rekapList, guruList, approvedIzinList) {
   var selectedGuruId = (selGuru && selGuru.value) ? selGuru.value : 'ALL';
   var selRange = document.getElementById('filterRange');
   var currentRange = (selRange && selRange.value) ? selRange.value : (stateAdmin.range || 'bulanan');
+  var period = getSelectedPeriod();
   approvedIzinList = approvedIzinList || cachedIzinList || [];
 
-  // 1. Hitung komparasi 3 periode (Minggu Ini, Bulan Ini, Tahun Ini) dari seluruh data sekolah
-  var tripleStats = calculateTriplePeriodStats(rekapList, guruList, approvedIzinList);
+  // 1. Hitung komparasi 3 periode (Minggu Ini, Bulan Terpilih, Tahun Terpilih) dari seluruh data sekolah
+  var tripleStats = calculateTriplePeriodStats(rekapList, guruList, approvedIzinList, period.month, period.year);
 
-  // 2. Hitung hari efektif sekolah pada rentang yang aktif (misal 5 hari untuk pekanan/bulanan)
-  var filteredSchoolRange = filterRecordsByRange(rekapList, currentRange);
+  // 2. Hitung hari efektif sekolah pada rentang yang aktif
+  var filteredSchoolRange = filterRecordsByRange(rekapList, currentRange, period.month, period.year);
   var schoolDatesMap = {};
   filteredSchoolRange.forEach(function(r) { if (r.tanggal) schoolDatesMap[r.tanggal] = true; });
   var totalHariEfektifSekolah = Math.max(1, Object.keys(schoolDatesMap).length);
@@ -911,6 +1067,18 @@ function renderRekapStatsAndTables(rekapList, guruList, approvedIzinList) {
     filteredForLog = filteredSchoolRange.filter(function(r) { return r.id_user === selectedGuruId; });
   }
 
+  // Update Label Dinamis Bulan & Tahun pada Pill & Header Tabel Persentase
+  var labelPillBulan = period.isCurrentMonth ? 'Bulan Ini' : (period.monthName + ' ' + period.year);
+  var labelPillTahun = period.isCurrentYear ? 'Tahun Ini' : ('Tahun ' + period.year);
+  var elLblBulan = document.getElementById('lblPillBulan');
+  var elLblTahun = document.getElementById('lblPillTahun');
+  var elThBulan = document.getElementById('thPersenBulan');
+  var elThTahun = document.getElementById('thPersenTahun');
+  if (elLblBulan) elLblBulan.innerText = labelPillBulan;
+  if (elLblTahun) elLblTahun.innerText = labelPillTahun;
+  if (elThBulan) elThBulan.innerText = labelPillBulan;
+  if (elThTahun) elThTahun.innerText = labelPillTahun;
+
   // Update Card Ringkasan Utama
   var titleEl = document.getElementById('titlePersenRekap');
   var badgeEl = document.getElementById('badgePersenTotal');
@@ -924,9 +1092,15 @@ function renderRekapStatsAndTables(rekapList, guruList, approvedIzinList) {
   var badgeCount = document.getElementById('rekapCountBadge');
 
   if (badgeCount) badgeCount.innerText = filteredForLog.length + ' data presensi';
-  if (txtHariEl) txtHariEl.innerText = totalHariEfektifSekolah + ' Hari';
+  if (txtHariEl) txtHariEl.innerText = (filteredSchoolRange.length > 0 ? totalHariEfektifSekolah : 0) + ' Hari';
 
-  var labelPeriode = currentRange === 'pekanan' ? ' (Pekanan)' : (currentRange === 'bulanan' ? ' (Bulanan)' : (currentRange === 'tahunan' ? ' (Tahunan)' : ''));
+  var labelPeriode = currentRange === 'pekanan'
+    ? ' (Pekanan)'
+    : (currentRange === 'bulanan'
+      ? ' (' + period.monthName + ' ' + period.year + ')'
+      : (currentRange === 'tahunan'
+        ? ' (Tahun ' + period.year + ')'
+        : (currentRange === 'today' ? ' (Hari Ini)' : '')));
 
   if (selectedGuruId !== 'ALL') {
     var selectedStat = perGuruStats.find(function(s) { return s.id_user === selectedGuruId; });
@@ -1042,6 +1216,8 @@ function renderAdminDashboard(res) {
   cachedRealtimeMonitoring = res.realtimeMonitoring || [];
   cachedRekapData = res.rekapitulasi || [];
   cachedIzinList = res.izinList || [];
+  initFilterBulanTahunOptions(cachedRekapData);
+  syncFilterBulanTahunVisibility();
   renderRealtimeMonitoringList();
   renderRekapStatsAndTables(res.rekapitulasi || [], res.guruList || cachedGuruList, cachedIzinList);
 
@@ -1258,7 +1434,7 @@ function downloadRekapPdf() {
 
   var fetchPromise;
   if (sb) {
-    var query = sb.from('absensi').select('*').order('created_at', { ascending: false });
+    var query = sb.from('absensi').select('*').order('created_at', { ascending: false }).limit(10000);
     if (selectedGuruId !== 'ALL') {
       query = query.eq('id_user', selectedGuruId);
     }
@@ -1279,59 +1455,34 @@ function downloadRekapPdf() {
 
   fetchPromise.then(function(res) {
     var data = (res && res.data && res.data.length > 0) ? res.data : (res && Array.isArray(res)) ? res : [];
-    if (!data || data.length === 0) {
-      showNotif('Data Kosong', 'Tidak ada data presensi yang sesuai dengan filter guru yang dipilih.', false);
+    var selRange = document.getElementById('filterRange');
+    var currentRange = (selRange && selRange.value) ? selRange.value : (stateAdmin.range || 'bulanan');
+    var period = getSelectedPeriod();
+    var periodInfo = buildRangePeriodInfo(currentRange, period);
+    var labelPeriodeRekap = periodInfo.label;
+    var rangeFileSlug = periodInfo.slug;
+
+    var displayData = (currentRange && currentRange !== 'all')
+      ? filterRecordsByRange(data, currentRange, period.month, period.year)
+      : data;
+
+    if (!displayData || displayData.length === 0) {
+      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + labelPeriodeRekap + '.', false);
       return;
     }
 
-    var selRange = document.getElementById('filterRange');
-    var currentRange = (selRange && selRange.value) ? selRange.value : (stateAdmin.range || 'bulanan');
-
-    var namaBulanIndo = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-    var hariNamaIndo = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-    var now = new Date();
-
-    function formatTglIndo(d) {
-      var tgl = ('0' + d.getDate()).slice(-2);
-      return tgl + ' ' + namaBulanIndo[d.getMonth()] + ' ' + d.getFullYear();
-    }
-
-    var labelPeriodeRekap = '';
-    var rangeFileSlug = currentRange;
-    if (currentRange === 'pekanan') {
-      var day = now.getDay();
-      var diff = (day + 6) % 7;
-      var monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff);
-      var friday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 4);
-      labelPeriodeRekap = 'Rekapan Mingguan: ' + formatTglIndo(monday) + ' – ' + formatTglIndo(friday);
-      rangeFileSlug = 'Mingguan_' + formatTglIndo(monday).replace(/\s+/g, '_') + '_sd_' + formatTglIndo(friday).replace(/\s+/g, '_');
-    } else if (currentRange === 'bulanan') {
-      var firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-      var lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-      labelPeriodeRekap = 'Rekapan Bulanan: ' + formatTglIndo(firstDay) + ' – ' + formatTglIndo(lastDay);
-      rangeFileSlug = 'Bulanan_' + namaBulanIndo[now.getMonth()] + '_' + now.getFullYear();
-    } else if (currentRange === 'tahunan') {
-      labelPeriodeRekap = 'Rekapan Tahunan: 01 Januari ' + now.getFullYear() + ' – 31 Desember ' + now.getFullYear();
-      rangeFileSlug = 'Tahunan_' + now.getFullYear();
-    } else if (currentRange === 'today') {
-      labelPeriodeRekap = 'Rekapan Harian: ' + hariNamaIndo[now.getDay()] + ', ' + formatTglIndo(now);
-      rangeFileSlug = 'Harian_' + formatTglIndo(now).replace(/\s+/g, '_');
-    } else {
-      labelPeriodeRekap = 'Rekapan Seluruh Data Presensi';
-      rangeFileSlug = 'Semua_Data';
-    }
-
     var namaGuruClean = selectedGuruName ? selectedGuruName.replace(/[^a-zA-Z0-9]/g, '_') : 'Semua_Guru';
-    var tglFile = new Date().toISOString().slice(0, 10);
     var namaFileDownload = 'Rekap_Presensi_' + namaGuruClean + '_' + rangeFileSlug;
 
     var tglCetak = new Date().toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
     var subJudul = selectedGuruName ? 'Nama Guru: ' + selectedGuruName : 'Seluruh Guru & Karyawan';
 
-    // Hitung Komparasi 3 Periode (Minggu Ini, Bulan Ini, Tahun Ini)
+    // Hitung Komparasi 3 Periode (Minggu Ini, Bulan Terpilih, Tahun Terpilih)
     var allSource = (cachedRekapData && cachedRekapData.length > 0) ? cachedRekapData : data;
-    var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList);
+    var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList, period.month, period.year);
     var isFilteredSingleGuru = (selectedGuruId !== 'ALL');
+    var labelKolomBulanPdf = period.isCurrentMonth ? 'Bulan Ini' : (period.monthName + ' ' + period.year);
+    var labelKolomTahunPdf = period.isCurrentYear ? 'Tahun Ini' : ('Tahun ' + period.year);
 
     function formatRasioPdfAll(st) {
       var s = st.totalAktualHadir + ' / ' + st.totalTargetSesi + ' Sesi';
@@ -1374,11 +1525,11 @@ function downloadRekapPdf() {
             '<div style="font-size: 14px; font-weight: bold; color: #15803d;">' + pMinggu + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rMinggu + ')</span></div>' +
           '</td>' +
           '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
-            '<div style="font-size: 8.5px; color: #0f766e; font-weight: bold; text-transform: uppercase;">2. Bulan Ini (Bulanan)</div>' +
+            '<div style="font-size: 8.5px; color: #0f766e; font-weight: bold; text-transform: uppercase;">2. ' + labelKolomBulanPdf + ' (Bulanan)</div>' +
             '<div style="font-size: 14px; font-weight: bold; color: #0f766e;">' + pBulan + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rBulan + ')</span></div>' +
           '</td>' +
           '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
-            '<div style="font-size: 8.5px; color: #4338ca; font-weight: bold; text-transform: uppercase;">3. Tahun Ini (Tahunan)</div>' +
+            '<div style="font-size: 8.5px; color: #4338ca; font-weight: bold; text-transform: uppercase;">3. ' + labelKolomTahunPdf + ' (Tahunan)</div>' +
             '<div style="font-size: 14px; font-weight: bold; color: #4338ca;">' + pTahun + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rTahun + ')</span></div>' +
           '</td>' +
         '</tr>' +
@@ -1420,22 +1571,13 @@ function downloadRekapPdf() {
               '<th style="width: 35px; text-align: center; padding: 3px 4px;">No</th>' +
               '<th style="padding: 3px 6px;">Nama Guru / Karyawan</th>' +
               '<th style="width: 140px; text-align: center; padding: 3px 4px;">Minggu Ini</th>' +
-              '<th style="width: 140px; text-align: center; padding: 3px 4px;">Bulan Ini</th>' +
-              '<th style="width: 140px; text-align: center; padding: 3px 4px;">Tahun Ini</th>' +
+              '<th style="width: 140px; text-align: center; padding: 3px 4px;">' + labelKolomBulanPdf + '</th>' +
+              '<th style="width: 140px; text-align: center; padding: 3px 4px;">' + labelKolomTahunPdf + '</th>' +
             '</tr>' +
           '</thead>' +
           '<tbody>' + rowsGuruPersenHtml + '</tbody>' +
         '</table>' +
       '</div>';
-    }
-    
-    // Filter baris detail berdasarkan rentang waktu yang sedang dipilih
-    var displayData = data;
-    if (currentRange && currentRange !== 'all') {
-      var inRangeData = filterRecordsByRange(data, currentRange);
-      if (inRangeData && inRangeData.length > 0) {
-        displayData = inRangeData;
-      }
     }
 
     var logoImgSrc = (typeof DAARUL_ILMI_LOGO_BASE64 !== 'undefined' && DAARUL_ILMI_LOGO_BASE64) ? DAARUL_ILMI_LOGO_BASE64 : 'img/logo.jpg';
@@ -1713,7 +1855,7 @@ function downloadRekapCsv() {
 
   var fetchPromise;
   if (sb) {
-    var query = sb.from('absensi').select('*').order('created_at', { ascending: false });
+    var query = sb.from('absensi').select('*').order('created_at', { ascending: false }).limit(10000);
     if (selectedGuruId !== 'ALL') {
       query = query.eq('id_user', selectedGuruId);
     }
@@ -1734,25 +1876,22 @@ function downloadRekapCsv() {
 
   fetchPromise.then(function(res) {
     var data = (res && res.data && res.data.length > 0) ? res.data : (res && Array.isArray(res)) ? res : [];
-    if (!data || data.length === 0) {
-      showNotif('Data Kosong', 'Tidak ada data presensi yang sesuai dengan filter guru yang dipilih.', false);
+    var selRange = document.getElementById('filterRange');
+    var currentRange = (selRange && selRange.value) ? selRange.value : (stateAdmin.range || 'bulanan');
+    var period = getSelectedPeriod();
+    var periodInfo = buildRangePeriodInfo(currentRange, period);
+
+    var displayData = (currentRange && currentRange !== 'all')
+      ? filterRecordsByRange(data, currentRange, period.month, period.year)
+      : data;
+
+    if (!displayData || displayData.length === 0) {
+      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + periodInfo.label + '.', false);
       return;
     }
 
-    var selRange = document.getElementById('filterRange');
-    var currentRange = (selRange && selRange.value) ? selRange.value : (stateAdmin.range || 'bulanan');
-
     var namaGuruClean = selectedGuruName ? selectedGuruName.replace(/[^a-zA-Z0-9]/g, '_') : 'Semua_Guru';
-    var tglFile = new Date().toISOString().slice(0, 10);
-    var namaFileDownload = 'Rekap_Presensi_' + namaGuruClean + '_' + currentRange + '_' + tglFile;
-
-    var displayData = data;
-    if (currentRange && currentRange !== 'all') {
-      var inRangeData = filterRecordsByRange(data, currentRange);
-      if (inRangeData && inRangeData.length > 0) {
-        displayData = inRangeData;
-      }
-    }
+    var namaFileDownload = 'Rekap_Presensi_' + namaGuruClean + '_' + periodInfo.slug;
 
     // OPSI 1: Format Asli Microsoft Excel (.xlsx) dengan SheetJS (Rapi per kolom)
     if (window.XLSX && XLSX.utils) {
@@ -1794,50 +1933,54 @@ function downloadRekapCsv() {
       var sheetName = selectedGuruName ? selectedGuruName.slice(0, 30) : 'Log Presensi';
       XLSX.utils.book_append_sheet(wb, ws, sheetName);
 
-      // Tambahkan Sheet 2: Ringkasan Persentase Multi-Periode (Mingguan, Bulanan, Tahunan)
+      // Tambahkan Sheet 2: Ringkasan Persentase Multi-Periode (Mingguan, Bulan Terpilih, Tahun Terpilih)
       var allSource = (cachedRekapData && cachedRekapData.length > 0) ? cachedRekapData : data;
-      var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList);
+      var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList, period.month, period.year);
+      var labelBulanExcel = period.monthName + ' ' + period.year;
+      var labelTahunExcel = String(period.year);
 
       var rowsPersen = tripleStats.combinedGuruList.map(function(t, idx) {
-        return {
+        var rowObj = {
           'No': idx + 1,
           'Nama Guru / Karyawan': t.nama_guru,
           'Kehadiran Minggu Ini (%)': t.minggu.persenHadir + '%',
           'Rasio Minggu Ini': t.minggu.totalHadir + ' / ' + t.minggu.hariEfektif + ' Hari',
           'Izin (Minggu)': t.minggu.totalIzin + ' Hari',
-          'Tidak Absen (Minggu)': t.minggu.totalTidakHadir + ' Hari',
-          'Kehadiran Bulan Ini (%)': t.bulan.persenHadir + '%',
-          'Rasio Bulan Ini': t.bulan.totalHadir + ' / ' + t.bulan.hariEfektif + ' Hari',
-          'Izin (Bulan)': t.bulan.totalIzin + ' Hari',
-          'Tidak Absen (Bulan)': t.bulan.totalTidakHadir + ' Hari',
-          'Kehadiran Tahun Ini (%)': t.tahun.persenHadir + '%',
-          'Rasio Tahun Ini': t.tahun.totalHadir + ' / ' + t.tahun.hariEfektif + ' Hari',
-          'Izin (Tahun)': t.tahun.totalIzin + ' Hari',
-          'Tidak Absen (Tahun)': t.tahun.totalTidakHadir + ' Hari',
-          'Tepat Waktu (Bulan)': t.bulan.tepatCount,
-          'Terlambat (Bulan)': t.bulan.lambatCount
+          'Tidak Absen (Minggu)': t.minggu.totalTidakHadir + ' Hari'
         };
+        rowObj['Kehadiran ' + labelBulanExcel + ' (%)'] = t.bulan.persenHadir + '%';
+        rowObj['Rasio ' + labelBulanExcel] = t.bulan.totalHadir + ' / ' + t.bulan.hariEfektif + ' Hari';
+        rowObj['Izin (' + labelBulanExcel + ')'] = t.bulan.totalIzin + ' Hari';
+        rowObj['Tidak Absen (' + labelBulanExcel + ')'] = t.bulan.totalTidakHadir + ' Hari';
+        rowObj['Kehadiran Tahun ' + labelTahunExcel + ' (%)'] = t.tahun.persenHadir + '%';
+        rowObj['Rasio Tahun ' + labelTahunExcel] = t.tahun.totalHadir + ' / ' + t.tahun.hariEfektif + ' Hari';
+        rowObj['Izin (Tahun ' + labelTahunExcel + ')'] = t.tahun.totalIzin + ' Hari';
+        rowObj['Tidak Absen (Tahun ' + labelTahunExcel + ')'] = t.tahun.totalTidakHadir + ' Hari';
+        rowObj['Tepat Waktu (' + labelBulanExcel + ')'] = t.bulan.tepatCount;
+        rowObj['Terlambat (' + labelBulanExcel + ')'] = t.bulan.lambatCount;
+        return rowObj;
       });
 
       // Baris total kolektif seluruh guru
-      rowsPersen.push({
+      var totalRowObj = {
         'No': '',
         'Nama Guru / Karyawan': 'TOTAL KOLEKTIF SELURUH GURU',
         'Kehadiran Minggu Ini (%)': tripleStats.statsMinggu.persenKolektif + '%',
         'Rasio Minggu Ini': tripleStats.statsMinggu.totalAktualHadir + ' / ' + tripleStats.statsMinggu.totalTargetSesi + ' Sesi',
         'Izin (Minggu)': tripleStats.statsMinggu.totalAktualIzin + ' Sesi',
-        'Tidak Absen (Minggu)': tripleStats.statsMinggu.totalTidakAbsenSesi + ' Sesi',
-        'Kehadiran Bulan Ini (%)': tripleStats.statsBulan.persenKolektif + '%',
-        'Rasio Bulan Ini': tripleStats.statsBulan.totalAktualHadir + ' / ' + tripleStats.statsBulan.totalTargetSesi + ' Sesi',
-        'Izin (Bulan)': tripleStats.statsBulan.totalAktualIzin + ' Sesi',
-        'Tidak Absen (Bulan)': tripleStats.statsBulan.totalTidakAbsenSesi + ' Sesi',
-        'Kehadiran Tahun Ini (%)': tripleStats.statsTahun.persenKolektif + '%',
-        'Rasio Tahun Ini': tripleStats.statsTahun.totalAktualHadir + ' / ' + tripleStats.statsTahun.totalTargetSesi + ' Sesi',
-        'Izin (Tahun)': tripleStats.statsTahun.totalAktualIzin + ' Sesi',
-        'Tidak Absen (Tahun)': tripleStats.statsTahun.totalTidakAbsenSesi + ' Sesi',
-        'Tepat Waktu (Bulan)': tripleStats.statsBulan.totalTepat,
-        'Terlambat (Bulan)': tripleStats.statsBulan.totalLambat
-      });
+        'Tidak Absen (Minggu)': tripleStats.statsMinggu.totalTidakAbsenSesi + ' Sesi'
+      };
+      totalRowObj['Kehadiran ' + labelBulanExcel + ' (%)'] = tripleStats.statsBulan.persenKolektif + '%';
+      totalRowObj['Rasio ' + labelBulanExcel] = tripleStats.statsBulan.totalAktualHadir + ' / ' + tripleStats.statsBulan.totalTargetSesi + ' Sesi';
+      totalRowObj['Izin (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalAktualIzin + ' Sesi';
+      totalRowObj['Tidak Absen (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalTidakAbsenSesi + ' Sesi';
+      totalRowObj['Kehadiran Tahun ' + labelTahunExcel + ' (%)'] = tripleStats.statsTahun.persenKolektif + '%';
+      totalRowObj['Rasio Tahun ' + labelTahunExcel] = tripleStats.statsTahun.totalAktualHadir + ' / ' + tripleStats.statsTahun.totalTargetSesi + ' Sesi';
+      totalRowObj['Izin (Tahun ' + labelTahunExcel + ')'] = tripleStats.statsTahun.totalAktualIzin + ' Sesi';
+      totalRowObj['Tidak Absen (Tahun ' + labelTahunExcel + ')'] = tripleStats.statsTahun.totalTidakAbsenSesi + ' Sesi';
+      totalRowObj['Tepat Waktu (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalTepat;
+      totalRowObj['Terlambat (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalLambat;
+      rowsPersen.push(totalRowObj);
 
       var wsPersen = XLSX.utils.json_to_sheet(rowsPersen);
       wsPersen['!cols'] = [
@@ -1870,7 +2013,7 @@ function downloadRekapCsv() {
     var headers = ['No', 'ID Absensi', 'Nama Guru', 'Tanggal', 'Jam Datang', 'Status Datang', 'Jam Pulang', 'Status Pulang', 'Alasan', 'Foto Datang', 'Foto Pulang'];
     var rows = ['sep=;', headers.join(';')];
 
-    data.forEach(function(r, idx) {
+    displayData.forEach(function(r, idx) {
       var row = [
         idx + 1,
         '"' + (r.id_absen || '') + '"',

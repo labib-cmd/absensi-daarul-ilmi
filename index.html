@@ -321,11 +321,11 @@
                 class="text-xs p-2 input-pill bg-white border border-slate-200 outline-none flex-1 min-w-[130px] font-semibold text-slate-700">
                 <option value="ALL">Semua Guru</option>
               </select>
-              <select id="filterRange" onchange="loadAdminData()"
+              <select id="filterRange" onchange="onFilterRangeChange()"
                 class="text-xs p-2 input-pill bg-white border border-slate-200 outline-none">
                 <option value="today">Hari Ini</option>
                 <option value="pekanan">Pekanan (7 Hari)</option>
-                <option value="bulanan" selected>Bulanan (30 Hari)</option>
+                <option value="bulanan" selected>Bulanan (Per Bulan)</option>
                 <option value="tahunan">Tahunan</option>
                 <option value="all">Semua Data</option>
               </select>
@@ -333,6 +333,20 @@
                 <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 mr-1.5"></i>
                 <input type="text" id="searchAdminRekap" onkeyup="debounceLoadAdminData()"
                   placeholder="Cari potongan nama..." class="w-full text-xs outline-none bg-transparent">
+              </div>
+            </div>
+
+            <!-- PEMILIH BULAN & TAHUN (AKTIF SAAT MODE BULANAN / TAHUNAN) -->
+            <div id="wrapFilterBulanTahun" class="grid grid-cols-2 gap-2">
+              <div id="wrapFilterBulan">
+                <select id="filterBulan" onchange="onFilterBulanTahunChange()" aria-label="Pilih Bulan Rekapan"
+                  class="w-full text-xs p-2 input-pill bg-white border border-slate-200 outline-none font-semibold text-emerald-800 cursor-pointer">
+                </select>
+              </div>
+              <div id="wrapFilterTahun">
+                <select id="filterTahun" onchange="onFilterBulanTahunChange()" aria-label="Pilih Tahun Rekapan"
+                  class="w-full text-xs p-2 input-pill bg-white border border-slate-200 outline-none font-semibold text-emerald-800 cursor-pointer">
+                </select>
               </div>
             </div>
 
@@ -400,12 +414,12 @@
                   <span id="txtPillRasioMinggu" class="block text-[8px] text-slate-400 mt-0.5">0/0 Hari</span>
                 </div>
                 <div class="p-2 rounded-xl bg-white/95 border border-teal-200 text-center shadow-2xs">
-                  <span class="text-[9px] font-bold text-slate-500 uppercase block">Bulan Ini</span>
+                  <span id="lblPillBulan" class="text-[9px] font-bold text-slate-500 uppercase block">Bulan Ini</span>
                   <span id="txtPillPersenBulan" class="text-xs font-black text-teal-700">0%</span>
                   <span id="txtPillRasioBulan" class="block text-[8px] text-slate-400 mt-0.5">0/0 Hari</span>
                 </div>
                 <div class="p-2 rounded-xl bg-white/95 border border-indigo-200 text-center shadow-2xs">
-                  <span class="text-[9px] font-bold text-slate-500 uppercase block">Tahun Ini</span>
+                  <span id="lblPillTahun" class="text-[9px] font-bold text-slate-500 uppercase block">Tahun Ini</span>
                   <span id="txtPillPersenTahun" class="text-xs font-black text-indigo-700">0%</span>
                   <span id="txtPillRasioTahun" class="block text-[8px] text-slate-400 mt-0.5">0/0 Hari</span>
                 </div>
@@ -461,8 +475,8 @@
                     <th class="p-1.5 w-7 text-center">No</th>
                     <th class="p-1.5 min-w-[100px]">Nama Guru</th>
                     <th class="p-1.5 text-center text-emerald-800">Minggu Ini</th>
-                    <th class="p-1.5 text-center text-teal-800">Bulan Ini</th>
-                    <th class="p-1.5 text-center text-indigo-800">Tahun Ini</th>
+                    <th id="thPersenBulan" class="p-1.5 text-center text-teal-800">Bulan Ini</th>
+                    <th id="thPersenTahun" class="p-1.5 text-center text-indigo-800">Tahun Ini</th>
                     <th class="p-1.5 text-center w-8">Aksi</th>
                   </tr>
                 </thead>
@@ -849,16 +863,16 @@
   </div>
 
   <!-- SCRIPTS STANDAR TERPISAH (CLEAN & MODULAR) -->
-  <script src="js/logo.js?v=5.5"></script>
-  <script src="js/api.js?v=5.5"></script>
-  <script src="js/auth.js?v=5.5"></script>
-  <script src="js/presensi.js?v=5.5"></script>
-  <script src="js/admin.js?v=5.5"></script>
-  <script src="js/app.js?v=5.5"></script>
+  <script src="js/logo.js?v=5.6"></script>
+  <script src="js/api.js?v=5.6"></script>
+  <script src="js/auth.js?v=5.6"></script>
+  <script src="js/presensi.js?v=5.6"></script>
+  <script src="js/admin.js?v=5.6"></script>
+  <script src="js/app.js?v=5.6"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('sw.js?v=5.5').catch(function (err) {
+        navigator.serviceWorker.register('sw.js?v=5.6').catch(function (err) {
           console.log('SW register error:', err);
         });
       });
