@@ -24,6 +24,8 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <!-- html2pdf.js (Direct PDF File Exporter) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+  <!-- JSZip (Batch ZIP Archive Exporter Per Guru) -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <!-- Stylesheet Modern Terpisah -->
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -351,17 +353,31 @@
             </div>
 
             <!-- TOMBOL DOWNLOAD REKAP DATA -->
-            <div class="flex items-center space-x-2 pt-1">
-              <button type="button" id="btnDownloadPdf" onclick="downloadRekapPdf()"
-                class="btn-pill flex-1 py-2 bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold shadow flex items-center justify-center space-x-1">
-                <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
-                <span>Download PDF</span>
-              </button>
-              <button type="button" id="btnDownloadCsv" onclick="downloadRekapCsv()"
-                class="btn-pill flex-1 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold shadow flex items-center justify-center space-x-1">
-                <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
-                <span>Download Excel (.xlsx)</span>
-              </button>
+            <div class="space-y-1.5 pt-1">
+              <div class="flex items-center space-x-2">
+                <button type="button" id="btnDownloadPdf" onclick="downloadRekapPdf()"
+                  class="btn-pill flex-1 py-2 bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold shadow flex items-center justify-center space-x-1 disabled:opacity-50">
+                  <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
+                  <span>Download PDF</span>
+                </button>
+                <button type="button" id="btnDownloadCsv" onclick="downloadRekapCsv()"
+                  class="btn-pill flex-1 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold shadow flex items-center justify-center space-x-1 disabled:opacity-50">
+                  <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+                  <span>Download Excel (.xlsx)</span>
+                </button>
+              </div>
+              <div class="flex items-center space-x-2">
+                <button type="button" id="btnDownloadZipPdf" onclick="downloadRekapZipPdf()"
+                  class="btn-pill flex-1 py-2 bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold shadow flex items-center justify-center space-x-1 disabled:opacity-50">
+                  <i data-lucide="folder-archive" class="w-3.5 h-3.5 text-rose-300"></i>
+                  <span>ZIP PDF Per Guru</span>
+                </button>
+                <button type="button" id="btnDownloadZipExcel" onclick="downloadRekapZipExcel()"
+                  class="btn-pill flex-1 py-2 bg-teal-700 hover:bg-teal-800 text-white text-[10px] font-bold shadow flex items-center justify-center space-x-1 disabled:opacity-50">
+                  <i data-lucide="folder-archive" class="w-3.5 h-3.5 text-emerald-200"></i>
+                  <span>ZIP Excel Per Guru</span>
+                </button>
+              </div>
             </div>
 
             <!-- CARD STATISTIK & PERSENTASE KEHADIRAN REKAPAN -->
@@ -863,16 +879,16 @@
   </div>
 
   <!-- SCRIPTS STANDAR TERPISAH (CLEAN & MODULAR) -->
-  <script src="js/logo.js?v=5.6"></script>
-  <script src="js/api.js?v=5.6"></script>
-  <script src="js/auth.js?v=5.6"></script>
-  <script src="js/presensi.js?v=5.6"></script>
-  <script src="js/admin.js?v=5.6"></script>
-  <script src="js/app.js?v=5.6"></script>
+  <script src="js/logo.js?v=5.7"></script>
+  <script src="js/api.js?v=5.7"></script>
+  <script src="js/auth.js?v=5.7"></script>
+  <script src="js/presensi.js?v=5.7"></script>
+  <script src="js/admin.js?v=5.7"></script>
+  <script src="js/app.js?v=5.7"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('sw.js?v=5.6').catch(function (err) {
+        navigator.serviceWorker.register('sw.js?v=5.7').catch(function (err) {
           console.log('SW register error:', err);
         });
       });

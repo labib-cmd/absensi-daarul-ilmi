@@ -1425,7 +1425,37 @@ function fallbackPrintWindow(htmlDoc) {
   printWindow.document.close();
 }
 
-function downloadRekapPdf() {
+function setExportButtonBusy(btnId, isBusy, busyLabel) {
+  var btn = document.getElementById(btnId);
+  if (!btn) return;
+  if (isBusy) {
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span>' + busyLabel + '</span>';
+  } else {
+    btn.disabled = false;
+    if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+    if (window.lucide) lucide.createIcons();
+  }
+}
+
+function triggerBlobDownload(blob, filename) {
+  var url = URL.createObjectURL(blob);
+  var link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+}
+
+function sanitizeFilenamePart(str) {
+  var cleaned = String(str || 'Guru').trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned || 'Guru';
+}
+
+function fetchRekapExportBundle() {
   var sb = typeof getSupabase === 'function' ? getSupabase() : null;
   var selGuru = document.getElementById('filterGuru');
   var selectedGuruId = (selGuru && selGuru.value) ? selGuru.value : 'ALL';
@@ -1453,567 +1483,552 @@ function downloadRekapPdf() {
     fetchPromise = Promise.resolve({ data: filtered });
   }
 
-  fetchPromise.then(function(res) {
+  return fetchPromise.then(function(res) {
+    if (res && res.error) throw new Error(res.error.message || 'Gagal mengambil data dari database.');
     var data = (res && res.data && res.data.length > 0) ? res.data : (res && Array.isArray(res)) ? res : [];
     var selRange = document.getElementById('filterRange');
     var currentRange = (selRange && selRange.value) ? selRange.value : (stateAdmin.range || 'bulanan');
     var period = getSelectedPeriod();
     var periodInfo = buildRangePeriodInfo(currentRange, period);
-    var labelPeriodeRekap = periodInfo.label;
-    var rangeFileSlug = periodInfo.slug;
 
     var displayData = (currentRange && currentRange !== 'all')
       ? filterRecordsByRange(data, currentRange, period.month, period.year)
       : data;
 
     if (!displayData || displayData.length === 0) {
-      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + labelPeriodeRekap + '.', false);
+      return { empty: true, periodInfo: periodInfo };
+    }
+
+    var allSource = (cachedRekapData && cachedRekapData.length > data.length && selectedGuruId === 'ALL') ? cachedRekapData : data;
+    return {
+      empty: false,
+      data: data,
+      displayData: displayData,
+      allSource: allSource,
+      currentRange: currentRange,
+      period: period,
+      periodInfo: periodInfo,
+      selectedGuruId: selectedGuruId,
+      selectedGuruName: selectedGuruName
+    };
+  });
+}
+
+function groupRekapRecordsByGuru(records) {
+  var map = {};
+  (records || []).forEach(function(r) {
+    var key = r.id_user || ('NAMA_' + (r.nama_guru || 'Guru'));
+    if (!map[key]) {
+      map[key] = {
+        id_user: r.id_user || key,
+        nama_guru: r.nama_guru || 'Guru',
+        records: []
+      };
+    }
+    map[key].records.push(r);
+  });
+
+  return Object.values(map).sort(function(a, b) {
+    return a.nama_guru.localeCompare(b.nama_guru);
+  });
+}
+
+function buildRekapPdfBundle(displayData, opts) {
+  var guruId = opts.guruId || 'ALL';
+  var guruName = opts.guruName || '';
+  var allSource = opts.allSource || displayData;
+  var period = opts.period;
+  var periodInfo = opts.periodInfo;
+  var labelPeriodeRekap = periodInfo.label;
+  var rangeFileSlug = periodInfo.slug;
+
+  var namaGuruClean = guruName ? sanitizeFilenamePart(guruName) : 'Semua_Guru';
+  var namaFileDownload = opts.customFileName || ('Rekap_Presensi_' + namaGuruClean + '_' + rangeFileSlug);
+
+  var tglCetak = new Date().toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  var subJudul = guruName ? 'Nama Guru: ' + guruName : 'Seluruh Guru & Karyawan';
+
+  var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList, period.month, period.year);
+  var isFilteredSingleGuru = (guruId !== 'ALL');
+  var labelKolomBulanPdf = period.isCurrentMonth ? 'Bulan Ini' : (period.monthName + ' ' + period.year);
+  var labelKolomTahunPdf = period.isCurrentYear ? 'Tahun Ini' : ('Tahun ' + period.year);
+
+  function formatRasioPdfAll(st) {
+    var s = st.totalAktualHadir + ' / ' + st.totalTargetSesi + ' Sesi';
+    if (st.totalAktualIzin > 0) s += ' • ' + st.totalAktualIzin + ' Izin';
+    if (st.totalTidakAbsenSesi > 0) s += ' • ' + st.totalTidakAbsenSesi + ' Tdk Absen';
+    return s;
+  }
+
+  var pMinggu = tripleStats.statsMinggu.persenKolektif;
+  var rMinggu = formatRasioPdfAll(tripleStats.statsMinggu);
+  var pBulan = tripleStats.statsBulan.persenKolektif;
+  var rBulan = formatRasioPdfAll(tripleStats.statsBulan);
+  var pTahun = tripleStats.statsTahun.persenKolektif;
+  var rTahun = formatRasioPdfAll(tripleStats.statsTahun);
+
+  if (isFilteredSingleGuru) {
+    var sg = tripleStats.combinedGuruList.find(function(x) { return x.id_user === guruId || x.nama_guru === guruName; });
+    if (sg) {
+      function formatRasioPdfSingle(p) {
+        var s = p.totalHadir + ' / ' + p.hariEfektif + ' Hari';
+        if (p.totalIzin > 0) s += ' • ' + p.totalIzin + ' Izin';
+        if (p.totalTidakHadir > 0) s += ' • ' + p.totalTidakHadir + ' Tdk Absen';
+        return s;
+      }
+      pMinggu = sg.minggu.persenHadir;
+      rMinggu = formatRasioPdfSingle(sg.minggu);
+      pBulan = sg.bulan.persenHadir;
+      rBulan = formatRasioPdfSingle(sg.bulan);
+      pTahun = sg.tahun.persenHadir;
+      rTahun = formatRasioPdfSingle(sg.tahun);
+    }
+  }
+
+  var ringkasanBoxHtml = '<div class="box-komparasi" style="background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; page-break-inside: avoid;">' +
+    '<div style="font-size: 9.5px; font-weight: bold; color: #166534; text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">Komparasi Persentase Kehadiran Berdasarkan Periode</div>' +
+    '<table style="width: 100%; border: none; margin: 0; font-size: 9.5px;">' +
+      '<tr style="background: transparent;">' +
+        '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
+          '<div style="font-size: 8.5px; color: #166534; font-weight: bold; text-transform: uppercase;">1. Minggu Ini (Pekanan)</div>' +
+          '<div style="font-size: 14px; font-weight: bold; color: #15803d;">' + pMinggu + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rMinggu + ')</span></div>' +
+        '</td>' +
+        '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
+          '<div style="font-size: 8.5px; color: #0f766e; font-weight: bold; text-transform: uppercase;">2. ' + labelKolomBulanPdf + ' (Bulanan)</div>' +
+          '<div style="font-size: 14px; font-weight: bold; color: #0f766e;">' + pBulan + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rBulan + ')</span></div>' +
+        '</td>' +
+        '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
+          '<div style="font-size: 8.5px; color: #4338ca; font-weight: bold; text-transform: uppercase;">3. ' + labelKolomTahunPdf + ' (Tahunan)</div>' +
+          '<div style="font-size: 14px; font-weight: bold; color: #4338ca;">' + pTahun + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rTahun + ')</span></div>' +
+        '</td>' +
+      '</tr>' +
+    '</table>' +
+  '</div>';
+
+  var tabelPersenPerGuruHtml = '';
+  if (!isFilteredSingleGuru && tripleStats.combinedGuruList.length > 0) {
+    var rowsGuruPersenHtml = '';
+    tripleStats.combinedGuruList.forEach(function(t, idx) {
+      function getBadgeStyle(pct) {
+        var bg = pct >= 85 ? '#dcfce7' : (pct >= 60 ? '#fef3c7' : '#fee2e2');
+        var col = pct >= 85 ? '#15803d' : (pct >= 60 ? '#b45309' : '#dc2626');
+        return 'display: inline-block; padding: 1.5px 6px; border-radius: 9999px; font-weight: bold; font-size: 8.5px; background: ' + bg + '; color: ' + col + ';';
+      }
+
+      function formatGuruCol(p) {
+        var detail = p.totalHadir + '/' + p.hariEfektif;
+        if (p.totalIzin > 0) detail += ', ' + p.totalIzin + ' Izin';
+        if (p.totalTidakHadir > 0) detail += ', ' + p.totalTidakHadir + ' Alpa';
+        return '<span style="' + getBadgeStyle(p.persenHadir) + '">' + p.persenHadir + '%</span> <span style="color: #64748b; font-size: 8.5px;">(' + detail + ')</span>';
+      }
+
+      rowsGuruPersenHtml += '<tr>' +
+        '<td style="text-align: center; padding: 2.5px 4px;">' + (idx + 1) + '</td>' +
+        '<td style="padding: 2.5px 6px;"><strong>' + t.nama_guru + '</strong></td>' +
+        '<td style="text-align: center; padding: 2.5px 4px;">' + formatGuruCol(t.minggu) + '</td>' +
+        '<td style="text-align: center; padding: 2.5px 4px;">' + formatGuruCol(t.bulan) + '</td>' +
+        '<td style="text-align: center; padding: 2.5px 4px;">' + formatGuruCol(t.tahun) + '</td>' +
+      '</tr>';
+    });
+
+    tabelPersenPerGuruHtml = '<div style="margin-top: 6px; margin-bottom: 8px; page-break-inside: avoid;">' +
+      '<div style="font-size: 10px; font-weight: bold; color: #065f46; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.5px;">1. Ringkasan Persentase Kehadiran Per Guru (Mingguan, Bulanan, Tahunan)</div>' +
+      '<table>' +
+        '<thead>' +
+          '<tr>' +
+            '<th style="width: 35px; text-align: center; padding: 3px 4px;">No</th>' +
+            '<th style="padding: 3px 6px;">Nama Guru / Karyawan</th>' +
+            '<th style="width: 140px; text-align: center; padding: 3px 4px;">Minggu Ini</th>' +
+            '<th style="width: 140px; text-align: center; padding: 3px 4px;">' + labelKolomBulanPdf + '</th>' +
+            '<th style="width: 140px; text-align: center; padding: 3px 4px;">' + labelKolomTahunPdf + '</th>' +
+          '</tr>' +
+        '</thead>' +
+        '<tbody>' + rowsGuruPersenHtml + '</tbody>' +
+      '</table>' +
+    '</div>';
+  }
+
+  var logoImgSrc = (typeof DAARUL_ILMI_LOGO_BASE64 !== 'undefined' && DAARUL_ILMI_LOGO_BASE64) ? DAARUL_ILMI_LOGO_BASE64 : 'img/logo.jpg';
+
+  var kopSuratHtml = '<div class="kop" style="margin-bottom: 8px; page-break-inside: avoid; break-inside: avoid;">' +
+    '<table style="width: 100%; border: none; border-collapse: collapse; margin-bottom: 2px; background: transparent;">' +
+      '<tr style="border: none; background: transparent;">' +
+        '<td style="width: 85px; min-width: 85px; max-width: 85px; border: none; padding: 0 10px 0 0; vertical-align: middle; text-align: center;">' +
+          '<img src="' + logoImgSrc + '" width="72" height="72" alt="Logo SMA Islam Daarul Ilmi Depok" style="width: 72px; height: 72px; object-fit: contain; display: block; margin: 0 auto;">' +
+        '</td>' +
+        '<td style="border: none; padding: 0; vertical-align: middle; text-align: center; font-family: \'Times New Roman\', Times, serif; color: #000000;">' +
+          '<div style="font-size: 15px; font-weight: bold; letter-spacing: 0.8px; line-height: 1.2; text-transform: uppercase;">SEKOLAH MENENGAH ATAS (SMA)</div>' +
+          '<div style="font-size: 19px; font-weight: bold; letter-spacing: 1px; line-height: 1.2; text-transform: uppercase; margin-top: 2px;">ISLAM DAARUL ILMI DEPOK</div>' +
+          '<div style="font-size: 10px; font-weight: bold; line-height: 1.3; margin-top: 2px;">Kampung Parung Serab RT/RW: 007/003 Kel. Tirtajaya Kec. Sukmajaya</div>' +
+          '<div style="font-size: 10px; font-weight: bold; line-height: 1.3;">Kota Depok, Provinsi Jawa Barat 16412</div>' +
+          '<div style="font-size: 10px; font-weight: bold; line-height: 1.3;">Telp. 0821 1131 3536/ 0821 38 2525 73 (Admin)</div>' +
+        '</td>' +
+        '<td style="width: 85px; min-width: 85px; max-width: 85px; border: none; padding: 0;"></td>' +
+      '</tr>' +
+    '</table>' +
+    '<div style="border-top: 2.5px solid #000000; border-bottom: 1px solid #000000; height: 3px; margin-top: 4px; margin-bottom: 8px;"></div>' +
+  '</div>';
+
+  var ttdHtml = '<div class="ttd-container" style="display: flex; justify-content: space-between; margin-top: 16px; font-size: 10px; page-break-inside: avoid; break-inside: avoid;">' +
+    '<div class="ttd-box" style="width: 220px; text-align: center;">' +
+      '<p style="margin: 0;">Mengetahui,</p>' +
+      '<p style="margin: 2px 0 0 0;"><strong>Kepala Sekolah</strong></p>' +
+      '<div class="ttd-space" style="height: 38px;"></div>' +
+      '<p style="margin: 0;"><strong>( ........................................ )</strong></p>' +
+    '</div>' +
+    '<div class="ttd-box" style="width: 220px; text-align: center;">' +
+      '<p style="margin: 0;">Depok, ' + (tglCetak.indexOf(',') !== -1 ? tglCetak.split(',')[1].trim() : tglCetak) + '</p>' +
+      '<p style="margin: 2px 0 0 0;"><strong>Bagian Tata Usaha</strong></p>' +
+      '<div class="ttd-space" style="height: 38px;"></div>' +
+      '<p style="margin: 0;"><strong>( ........................................ )</strong></p>' +
+    '</div>' +
+  '</div>';
+
+  function renderDetailRow(r, no) {
+    var jamM = r.jam_masuk ? (r.jam_masuk + ' (' + (r.status_masuk || 'Tepat Waktu') + ')') : '--:--';
+    var jamP = r.jam_pulang ? (r.jam_pulang + ' (' + (r.status_pulang || 'Tepat Waktu') + ')') : '--:--';
+    var ket = r.alasan_masuk || r.alasan_pulang || '-';
+
+    return '<tr style="page-break-inside: avoid; break-inside: avoid;">' +
+      '<td style="text-align: center; padding: 3px 4px;">' + no + '</td>' +
+      '<td style="padding: 3px 6px;"><strong>' + (r.nama_guru || '-') + '</strong></td>' +
+      '<td style="text-align: center; padding: 3px 4px;">' + (r.tanggal || '-') + '</td>' +
+      '<td style="text-align: center; padding: 3px 4px;">' + jamM + '</td>' +
+      '<td style="text-align: center; padding: 3px 4px;">' + jamP + '</td>' +
+      '<td style="padding: 3px 6px;">' + ket + '</td>' +
+    '</tr>';
+  }
+
+  var tableHeaderHtml = '<thead>' +
+    '<tr>' +
+      '<th style="width: 35px; text-align: center; padding: 3.5px 4px;">No</th>' +
+      '<th style="width: 190px; text-align: left; padding: 3.5px 6px;">Nama Guru / Karyawan</th>' +
+      '<th style="width: 85px; text-align: center; padding: 3.5px 4px;">Tanggal</th>' +
+      '<th style="width: 140px; text-align: center; padding: 3.5px 4px;">Presensi Datang</th>' +
+      '<th style="width: 140px; text-align: center; padding: 3.5px 4px;">Presensi Pulang</th>' +
+      '<th style="text-align: left; padding: 3.5px 6px;">Keterangan / Alasan</th>' +
+    '</tr>' +
+  '</thead>';
+
+  var headerInfoHtml = kopSuratHtml +
+    '<div class="judul-laporan" style="text-align: center; font-size: 12px; font-weight: bold; text-transform: uppercase; margin: 4px 0 2px 0; color: #0f172a;">LAPORAN REKAPITULASI PRESENSI KEHADIRAN</div>' +
+    '<div class="sub-judul" style="text-align: center; font-size: 10.5px; font-weight: 600; color: #065f46; margin-bottom: 2px;">' + subJudul + '</div>' +
+    '<div class="sub-periode" style="text-align: center; font-size: 10px; font-weight: bold; color: #047857; margin-bottom: 2px;">' + labelPeriodeRekap + '</div>' +
+    '<div class="tgl-cetak" style="text-align: center; font-size: 9px; color: #64748b; margin-bottom: 8px;">Waktu Cetak: ' + tglCetak + '</div>' +
+    ringkasanBoxHtml;
+
+  var pagesHtmlList = [];
+  var CHUNK_SIZE = 22;
+
+  if (!isFilteredSingleGuru) {
+    var page1Content = headerInfoHtml + tabelPersenPerGuruHtml;
+    if (!displayData || displayData.length === 0) {
+      page1Content += '<div style="text-align: center; color: #64748b; padding: 18px; font-size: 11px;">Tidak ada riwayat presensi pada periode ini.</div>' + ttdHtml;
+      pagesHtmlList.push(page1Content);
+    } else {
+      var totalDetailPages = Math.ceil(displayData.length / CHUNK_SIZE);
+      var totalAllPages = 1 + totalDetailPages;
+      page1Content += '<div style="text-align: right; font-size: 9.5px; color: #64748b; font-style: italic; margin-top: 6px;">* Detail riwayat presensi tercantum pada halaman berikutnya (Halaman 1 dari ' + totalAllPages + ') &rarr;</div>';
+      pagesHtmlList.push(page1Content);
+
+      for (var c = 0; c < totalDetailPages; c++) {
+        var chunkRows = displayData.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+        var currentPageNum = c + 2;
+        var isLastChunk = (c === totalDetailPages - 1);
+        var chunkHtml = '';
+        for (var rIdx = 0; rIdx < chunkRows.length; rIdx++) {
+          chunkHtml += renderDetailRow(chunkRows[rIdx], c * CHUNK_SIZE + rIdx + 1);
+        }
+        var pageDetailContent = '<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #065f46; padding-bottom: 4px; margin-bottom: 8px;">' +
+            '<span style="font-size: 10.5px; font-weight: bold; color: #065f46; text-transform: uppercase;">2. Detail Riwayat Presensi Lengkap (' + labelPeriodeRekap + ')</span>' +
+            '<span style="font-size: 9.5px; font-weight: 600; color: #64748b;">Halaman ' + currentPageNum + ' dari ' + totalAllPages + '</span>' +
+          '</div>' +
+          '<table>' + tableHeaderHtml + '<tbody>' + chunkHtml + '</tbody></table>';
+        if (isLastChunk) pageDetailContent += ttdHtml;
+        pagesHtmlList.push(pageDetailContent);
+      }
+    }
+  } else {
+    if (!displayData || displayData.length <= 14) {
+      var singlePage = headerInfoHtml +
+        '<div style="font-size: 10px; font-weight: bold; color: #065f46; margin-bottom: 4px; text-transform: uppercase;">Detail Riwayat Presensi (' + labelPeriodeRekap + ')</div>';
+      if (!displayData || displayData.length === 0) {
+        singlePage += '<div style="text-align: center; color: #64748b; padding: 15px; font-size: 11px;">Tidak ada riwayat presensi pada periode ini.</div>';
+      } else {
+        var rowsSingle = '';
+        for (var rIdx = 0; rIdx < displayData.length; rIdx++) {
+          rowsSingle += renderDetailRow(displayData[rIdx], rIdx + 1);
+        }
+        singlePage += '<table>' + tableHeaderHtml + '<tbody>' + rowsSingle + '</tbody></table>';
+      }
+      singlePage += ttdHtml;
+      pagesHtmlList.push(singlePage);
+    } else {
+      var firstChunk = displayData.slice(0, 10);
+      var remainingRows = displayData.slice(10);
+      var remainingDetailPages = Math.ceil(remainingRows.length / CHUNK_SIZE);
+      var totalSinglePages = 1 + remainingDetailPages;
+      var rowsFirstPage = '';
+      for (var rIdx = 0; rIdx < firstChunk.length; rIdx++) {
+        rowsFirstPage += renderDetailRow(firstChunk[rIdx], rIdx + 1);
+      }
+      var firstPageContent = headerInfoHtml +
+        '<div style="font-size: 10px; font-weight: bold; color: #065f46; margin-bottom: 4px; text-transform: uppercase;">Detail Riwayat Presensi (' + labelPeriodeRekap + ') - Halaman 1 dari ' + totalSinglePages + '</div>' +
+        '<table>' + tableHeaderHtml + '<tbody>' + rowsFirstPage + '</tbody></table>' +
+        '<div style="text-align: right; font-size: 9px; color: #64748b; font-style: italic;">* Bersambung ke halaman berikutnya &rarr;</div>';
+      pagesHtmlList.push(firstPageContent);
+
+      for (var c = 0; c < remainingDetailPages; c++) {
+        var chunkRows = remainingRows.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+        var currentPageNum = c + 2;
+        var isLastChunk = (c === remainingDetailPages - 1);
+        var chunkHtml = '';
+        for (var rIdx = 0; rIdx < chunkRows.length; rIdx++) {
+          chunkHtml += renderDetailRow(chunkRows[rIdx], 10 + c * CHUNK_SIZE + rIdx + 1);
+        }
+        var pageDetailContent = '<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #065f46; padding-bottom: 4px; margin-bottom: 8px;">' +
+            '<span style="font-size: 10.5px; font-weight: bold; color: #065f46; text-transform: uppercase;">Detail Riwayat Presensi - Lanjutan</span>' +
+            '<span style="font-size: 9.5px; font-weight: 600; color: #64748b;">Halaman ' + currentPageNum + ' dari ' + totalSinglePages + '</span>' +
+          '</div>' +
+          '<table>' + tableHeaderHtml + '<tbody>' + chunkHtml + '</tbody></table>';
+        if (isLastChunk) pageDetailContent += ttdHtml;
+        pagesHtmlList.push(pageDetailContent);
+      }
+    }
+  }
+
+  var fullPagesWrappedHtml = pagesHtmlList.map(function(pageContent, idx) {
+    var isLast = (idx === pagesHtmlList.length - 1);
+    var pageBreakHtml = isLast ? '' : '<div class="html2pdf__page-break"></div>';
+    return '<div class="pdf-page" style="width: 1060px; min-width: 1060px; max-width: 1060px; box-sizing: border-box; padding: 10px 14px; background: #ffffff; color: #1e293b; page-break-inside: avoid; break-inside: avoid;">' +
+      pageContent +
+    '</div>' + pageBreakHtml;
+  }).join('');
+
+  var baseStyles = '* { box-sizing: border-box; }' +
+    '.pdf-page { width: 1060px; min-width: 1060px; max-width: 1060px; margin: 0 auto; box-sizing: border-box; padding: 10px 14px; background: #ffffff; color: #1e293b; page-break-inside: avoid; break-inside: avoid; }' +
+    '.kop { margin-bottom: 12px; }' +
+    '.judul-laporan { text-align: center; font-size: 13px; font-weight: bold; text-transform: uppercase; margin: 6px 0 2px 0; color: #0f172a; }' +
+    '.sub-judul { text-align: center; font-size: 11px; font-weight: 600; color: #065f46; margin-bottom: 2px; }' +
+    '.sub-periode { text-align: center; font-size: 11px; font-weight: bold; color: #047857; margin-bottom: 3px; }' +
+    '.tgl-cetak { text-align: center; font-size: 10px; color: #64748b; margin-bottom: 12px; }' +
+    '.box-komparasi { background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }' +
+    'table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 12px; }' +
+    'tr { page-break-inside: avoid; break-inside: avoid; }' +
+    'th, td { border: 1px solid #cbd5e1; padding: 4.5px 7px; vertical-align: middle; }' +
+    'th { background-color: #f1f5f9; color: #0f172a; text-transform: uppercase; font-size: 9px; font-weight: bold; }' +
+    'tr:nth-child(even) { background-color: #f8fafc; }' +
+    '.ttd-container { display: flex; justify-content: space-between; margin-top: 25px; font-size: 11px; page-break-inside: avoid; break-inside: avoid; }' +
+    '.ttd-box { width: 220px; text-align: center; }' +
+    '.ttd-space { height: 45px; }';
+
+  var htmlDoc = '<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>' + namaFileDownload + '</title>' +
+    '<style>' +
+    'body { font-family: "Segoe UI", Arial, sans-serif; padding: 0; margin: 0; color: #1e293b; line-height: 1.4; }' +
+    baseStyles +
+    '@media print { @page { size: A4 landscape; margin: 8mm; } body { padding: 0; } .pdf-page { width: 100%; padding: 0; } }' +
+    '</style></head><body>' + fullPagesWrappedHtml +
+    '<script>window.onload = function() { window.print(); };<\/script></body></html>';
+
+  var fullHtmlToRender = '<div style="width: 1060px; min-width: 1060px; max-width: 1060px; margin: 0 auto; font-family: \'Segoe UI\', Arial, sans-serif; color: #1e293b; background: #ffffff;">' +
+    '<style>' + baseStyles + '</style>' + fullPagesWrappedHtml + '</div>';
+
+  var opt = {
+    margin: [8, 8, 8, 8],
+    filename: namaFileDownload + '.pdf',
+    image: { type: 'jpeg', quality: 0.98 },
+    html2canvas: {
+      scale: 1.5,
+      useCORS: true,
+      allowTaint: true,
+      logging: false,
+      scrollX: 0,
+      scrollY: 0,
+      windowWidth: 1080
+    },
+    jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
+    pagebreak: { mode: ['legacy'] }
+  };
+
+  return {
+    namaFileDownload: namaFileDownload,
+    htmlDoc: htmlDoc,
+    fullHtmlToRender: fullHtmlToRender,
+    opt: opt
+  };
+}
+
+function buildRekapExcelWorkbook(displayData, opts) {
+  var guruId = opts.guruId || 'ALL';
+  var guruName = opts.guruName || '';
+  var allSource = opts.allSource || displayData;
+  var period = opts.period;
+  var periodInfo = opts.periodInfo;
+
+  var namaGuruClean = guruName ? sanitizeFilenamePart(guruName) : 'Semua_Guru';
+  var namaFileDownload = opts.customFileName || ('Rekap_Presensi_' + namaGuruClean + '_' + periodInfo.slug);
+
+  var rowsFormatted = displayData.map(function(r, idx) {
+    return {
+      'No': idx + 1,
+      'ID Absensi': r.id_absen || '',
+      'Nama Guru / Karyawan': r.nama_guru || '',
+      'Tanggal': r.tanggal || '',
+      'Jam Datang': r.jam_masuk || '-',
+      'Status Datang': r.status_masuk || '-',
+      'Jam Pulang': r.jam_pulang || '-',
+      'Status Pulang': r.status_pulang || '-',
+      'Alasan / Keterangan': (r.alasan_masuk || '') + (r.alasan_pulang ? ' | ' + r.alasan_pulang : '') || '-',
+      'Link Foto Selfie Datang': r.foto_masuk || '-',
+      'Link Foto Selfie Pulang': r.foto_pulang || '-'
+    };
+  });
+
+  var ws = XLSX.utils.json_to_sheet(rowsFormatted);
+  ws['!cols'] = [
+    { wch: 6 }, { wch: 22 }, { wch: 28 }, { wch: 14 },
+    { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 16 },
+    { wch: 30 }, { wch: 45 }, { wch: 45 }
+  ];
+
+  var wb = XLSX.utils.book_new();
+  var sheetName = guruName ? guruName.replace(/[\\/?*\[\]:]/g, '').slice(0, 30) : 'Log Presensi';
+  XLSX.utils.book_append_sheet(wb, ws, sheetName || 'Log Presensi');
+
+  var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList, period.month, period.year);
+  var labelBulanExcel = period.monthName + ' ' + period.year;
+  var labelTahunExcel = String(period.year);
+
+  var guruStatsList = tripleStats.combinedGuruList;
+  if (guruId !== 'ALL') {
+    guruStatsList = guruStatsList.filter(function(t) {
+      return t.id_user === guruId || t.nama_guru === guruName;
+    });
+  }
+
+  var rowsPersen = guruStatsList.map(function(t, idx) {
+    var rowObj = {
+      'No': idx + 1,
+      'Nama Guru / Karyawan': t.nama_guru,
+      'Kehadiran Minggu Ini (%)': t.minggu.persenHadir + '%',
+      'Rasio Minggu Ini': t.minggu.totalHadir + ' / ' + t.minggu.hariEfektif + ' Hari',
+      'Izin (Minggu)': t.minggu.totalIzin + ' Hari',
+      'Tidak Absen (Minggu)': t.minggu.totalTidakHadir + ' Hari'
+    };
+    rowObj['Kehadiran ' + labelBulanExcel + ' (%)'] = t.bulan.persenHadir + '%';
+    rowObj['Rasio ' + labelBulanExcel] = t.bulan.totalHadir + ' / ' + t.bulan.hariEfektif + ' Hari';
+    rowObj['Izin (' + labelBulanExcel + ')'] = t.bulan.totalIzin + ' Hari';
+    rowObj['Tidak Absen (' + labelBulanExcel + ')'] = t.bulan.totalTidakHadir + ' Hari';
+    rowObj['Kehadiran Tahun ' + labelTahunExcel + ' (%)'] = t.tahun.persenHadir + '%';
+    rowObj['Rasio Tahun ' + labelTahunExcel] = t.tahun.totalHadir + ' / ' + t.tahun.hariEfektif + ' Hari';
+    rowObj['Izin (Tahun ' + labelTahunExcel + ')'] = t.tahun.totalIzin + ' Hari';
+    rowObj['Tidak Absen (Tahun ' + labelTahunExcel + ')'] = t.tahun.totalTidakHadir + ' Hari';
+    rowObj['Tepat Waktu (' + labelBulanExcel + ')'] = t.bulan.tepatCount;
+    rowObj['Terlambat (' + labelBulanExcel + ')'] = t.bulan.lambatCount;
+    return rowObj;
+  });
+
+  if (guruId === 'ALL') {
+    var totalRowObj = {
+      'No': '',
+      'Nama Guru / Karyawan': 'TOTAL KOLEKTIF SELURUH GURU',
+      'Kehadiran Minggu Ini (%)': tripleStats.statsMinggu.persenKolektif + '%',
+      'Rasio Minggu Ini': tripleStats.statsMinggu.totalAktualHadir + ' / ' + tripleStats.statsMinggu.totalTargetSesi + ' Sesi',
+      'Izin (Minggu)': tripleStats.statsMinggu.totalAktualIzin + ' Sesi',
+      'Tidak Absen (Minggu)': tripleStats.statsMinggu.totalTidakAbsenSesi + ' Sesi'
+    };
+    totalRowObj['Kehadiran ' + labelBulanExcel + ' (%)'] = tripleStats.statsBulan.persenKolektif + '%';
+    totalRowObj['Rasio ' + labelBulanExcel] = tripleStats.statsBulan.totalAktualHadir + ' / ' + tripleStats.statsBulan.totalTargetSesi + ' Sesi';
+    totalRowObj['Izin (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalAktualIzin + ' Sesi';
+    totalRowObj['Tidak Absen (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalTidakAbsenSesi + ' Sesi';
+    totalRowObj['Kehadiran Tahun ' + labelTahunExcel + ' (%)'] = tripleStats.statsTahun.persenKolektif + '%';
+    totalRowObj['Rasio Tahun ' + labelTahunExcel] = tripleStats.statsTahun.totalAktualHadir + ' / ' + tripleStats.statsTahun.totalTargetSesi + ' Sesi';
+    totalRowObj['Izin (Tahun ' + labelTahunExcel + ')'] = tripleStats.statsTahun.totalAktualIzin + ' Sesi';
+    totalRowObj['Tidak Absen (Tahun ' + labelTahunExcel + ')'] = tripleStats.statsTahun.totalTidakAbsenSesi + ' Sesi';
+    totalRowObj['Tepat Waktu (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalTepat;
+    totalRowObj['Terlambat (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalLambat;
+    rowsPersen.push(totalRowObj);
+  }
+
+  var wsPersen = XLSX.utils.json_to_sheet(rowsPersen);
+  wsPersen['!cols'] = [
+    { wch: 6 }, { wch: 32 }, { wch: 22 }, { wch: 18 }, { wch: 14 }, { wch: 18 },
+    { wch: 22 }, { wch: 18 }, { wch: 14 }, { wch: 18 },
+    { wch: 22 }, { wch: 18 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 18 }
+  ];
+  XLSX.utils.book_append_sheet(wb, wsPersen, 'Persentase Kehadiran');
+
+  return { wb: wb, namaFileDownload: namaFileDownload };
+}
+
+function downloadRekapPdf() {
+  setExportButtonBusy('btnDownloadPdf', true, 'Menyiapkan...');
+  fetchRekapExportBundle().then(function(bundle) {
+    if (bundle.empty) {
+      setExportButtonBusy('btnDownloadPdf', false);
+      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + bundle.periodInfo.label + '.', false);
       return;
     }
 
-    var namaGuruClean = selectedGuruName ? selectedGuruName.replace(/[^a-zA-Z0-9]/g, '_') : 'Semua_Guru';
-    var namaFileDownload = 'Rekap_Presensi_' + namaGuruClean + '_' + rangeFileSlug;
+    var pdfData = buildRekapPdfBundle(bundle.displayData, {
+      guruId: bundle.selectedGuruId,
+      guruName: bundle.selectedGuruName,
+      allSource: bundle.allSource,
+      period: bundle.period,
+      periodInfo: bundle.periodInfo
+    });
 
-    var tglCetak = new Date().toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    var subJudul = selectedGuruName ? 'Nama Guru: ' + selectedGuruName : 'Seluruh Guru & Karyawan';
-
-    // Hitung Komparasi 3 Periode (Minggu Ini, Bulan Terpilih, Tahun Terpilih)
-    var allSource = (cachedRekapData && cachedRekapData.length > 0) ? cachedRekapData : data;
-    var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList, period.month, period.year);
-    var isFilteredSingleGuru = (selectedGuruId !== 'ALL');
-    var labelKolomBulanPdf = period.isCurrentMonth ? 'Bulan Ini' : (period.monthName + ' ' + period.year);
-    var labelKolomTahunPdf = period.isCurrentYear ? 'Tahun Ini' : ('Tahun ' + period.year);
-
-    function formatRasioPdfAll(st) {
-      var s = st.totalAktualHadir + ' / ' + st.totalTargetSesi + ' Sesi';
-      if (st.totalAktualIzin > 0) s += ' • ' + st.totalAktualIzin + ' Izin';
-      if (st.totalTidakAbsenSesi > 0) s += ' • ' + st.totalTidakAbsenSesi + ' Tdk Absen';
-      return s;
-    }
-
-    var pMinggu = tripleStats.statsMinggu.persenKolektif;
-    var rMinggu = formatRasioPdfAll(tripleStats.statsMinggu);
-    var pBulan = tripleStats.statsBulan.persenKolektif;
-    var rBulan = formatRasioPdfAll(tripleStats.statsBulan);
-    var pTahun = tripleStats.statsTahun.persenKolektif;
-    var rTahun = formatRasioPdfAll(tripleStats.statsTahun);
-
-    if (isFilteredSingleGuru) {
-      var sg = tripleStats.combinedGuruList.find(function(x) { return x.id_user === selectedGuruId || x.nama_guru === selectedGuruName; });
-      if (sg) {
-        function formatRasioPdfSingle(p) {
-          var s = p.totalHadir + ' / ' + p.hariEfektif + ' Hari';
-          if (p.totalIzin > 0) s += ' • ' + p.totalIzin + ' Izin';
-          if (p.totalTidakHadir > 0) s += ' • ' + p.totalTidakHadir + ' Tdk Absen';
-          return s;
-        }
-        pMinggu = sg.minggu.persenHadir;
-        rMinggu = formatRasioPdfSingle(sg.minggu);
-        pBulan = sg.bulan.persenHadir;
-        rBulan = formatRasioPdfSingle(sg.bulan);
-        pTahun = sg.tahun.persenHadir;
-        rTahun = formatRasioPdfSingle(sg.tahun);
-      }
-    }
-
-    var ringkasanBoxHtml = '<div class="box-komparasi" style="background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; page-break-inside: avoid;">' +
-      '<div style="font-size: 9.5px; font-weight: bold; color: #166534; text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">Komparasi Persentase Kehadiran Berdasarkan Periode</div>' +
-      '<table style="width: 100%; border: none; margin: 0; font-size: 9.5px;">' +
-        '<tr style="background: transparent;">' +
-          '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
-            '<div style="font-size: 8.5px; color: #166534; font-weight: bold; text-transform: uppercase;">1. Minggu Ini (Pekanan)</div>' +
-            '<div style="font-size: 14px; font-weight: bold; color: #15803d;">' + pMinggu + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rMinggu + ')</span></div>' +
-          '</td>' +
-          '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
-            '<div style="font-size: 8.5px; color: #0f766e; font-weight: bold; text-transform: uppercase;">2. ' + labelKolomBulanPdf + ' (Bulanan)</div>' +
-            '<div style="font-size: 14px; font-weight: bold; color: #0f766e;">' + pBulan + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rBulan + ')</span></div>' +
-          '</td>' +
-          '<td style="border: none; padding: 2px 4px; vertical-align: top; width: 33.3%;">' +
-            '<div style="font-size: 8.5px; color: #4338ca; font-weight: bold; text-transform: uppercase;">3. ' + labelKolomTahunPdf + ' (Tahunan)</div>' +
-            '<div style="font-size: 14px; font-weight: bold; color: #4338ca;">' + pTahun + '% <span style="font-size: 9px; font-weight: normal; color: #64748b;">(' + rTahun + ')</span></div>' +
-          '</td>' +
-        '</tr>' +
-      '</table>' +
-    '</div>';
-
-    // Tabel Ringkasan Persentase Guru (jika seluruh guru)
-    var tabelPersenPerGuruHtml = '';
-    if (!isFilteredSingleGuru && tripleStats.combinedGuruList.length > 0) {
-      var rowsGuruPersenHtml = '';
-      tripleStats.combinedGuruList.forEach(function(t, idx) {
-        function getBadgeStyle(pct) {
-          var bg = pct >= 85 ? '#dcfce7' : (pct >= 60 ? '#fef3c7' : '#fee2e2');
-          var col = pct >= 85 ? '#15803d' : (pct >= 60 ? '#b45309' : '#dc2626');
-          return 'display: inline-block; padding: 1.5px 6px; border-radius: 9999px; font-weight: bold; font-size: 8.5px; background: ' + bg + '; color: ' + col + ';';
-        }
-
-        function formatGuruCol(p) {
-          var detail = p.totalHadir + '/' + p.hariEfektif;
-          if (p.totalIzin > 0) detail += ', ' + p.totalIzin + ' Izin';
-          if (p.totalTidakHadir > 0) detail += ', ' + p.totalTidakHadir + ' Alpa';
-          return '<span style="' + getBadgeStyle(p.persenHadir) + '">' + p.persenHadir + '%</span> <span style="color: #64748b; font-size: 8.5px;">(' + detail + ')</span>';
-        }
-
-        rowsGuruPersenHtml += '<tr>' +
-          '<td style="text-align: center; padding: 2.5px 4px;">' + (idx + 1) + '</td>' +
-          '<td style="padding: 2.5px 6px;"><strong>' + t.nama_guru + '</strong></td>' +
-          '<td style="text-align: center; padding: 2.5px 4px;">' + formatGuruCol(t.minggu) + '</td>' +
-          '<td style="text-align: center; padding: 2.5px 4px;">' + formatGuruCol(t.bulan) + '</td>' +
-          '<td style="text-align: center; padding: 2.5px 4px;">' + formatGuruCol(t.tahun) + '</td>' +
-        '</tr>';
-      });
-
-      tabelPersenPerGuruHtml = '<div style="margin-top: 6px; margin-bottom: 8px; page-break-inside: avoid;">' +
-        '<div style="font-size: 10px; font-weight: bold; color: #065f46; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.5px;">1. Ringkasan Persentase Kehadiran Per Guru (Mingguan, Bulanan, Tahunan)</div>' +
-        '<table>' +
-          '<thead>' +
-            '<tr>' +
-              '<th style="width: 35px; text-align: center; padding: 3px 4px;">No</th>' +
-              '<th style="padding: 3px 6px;">Nama Guru / Karyawan</th>' +
-              '<th style="width: 140px; text-align: center; padding: 3px 4px;">Minggu Ini</th>' +
-              '<th style="width: 140px; text-align: center; padding: 3px 4px;">' + labelKolomBulanPdf + '</th>' +
-              '<th style="width: 140px; text-align: center; padding: 3px 4px;">' + labelKolomTahunPdf + '</th>' +
-            '</tr>' +
-          '</thead>' +
-          '<tbody>' + rowsGuruPersenHtml + '</tbody>' +
-        '</table>' +
-      '</div>';
-    }
-
-    var logoImgSrc = (typeof DAARUL_ILMI_LOGO_BASE64 !== 'undefined' && DAARUL_ILMI_LOGO_BASE64) ? DAARUL_ILMI_LOGO_BASE64 : 'img/logo.jpg';
-
-    var kopSuratHtml = '<div class="kop" style="margin-bottom: 8px; page-break-inside: avoid; break-inside: avoid;">' +
-      '<table style="width: 100%; border: none; border-collapse: collapse; margin-bottom: 2px; background: transparent;">' +
-        '<tr style="border: none; background: transparent;">' +
-          '<td style="width: 85px; min-width: 85px; max-width: 85px; border: none; padding: 0 10px 0 0; vertical-align: middle; text-align: center;">' +
-            '<img src="' + logoImgSrc + '" width="72" height="72" alt="Logo SMA Islam Daarul Ilmi Depok" style="width: 72px; height: 72px; object-fit: contain; display: block; margin: 0 auto;">' +
-          '</td>' +
-          '<td style="border: none; padding: 0; vertical-align: middle; text-align: center; font-family: \'Times New Roman\', Times, serif; color: #000000;">' +
-            '<div style="font-size: 15px; font-weight: bold; letter-spacing: 0.8px; line-height: 1.2; text-transform: uppercase;">SEKOLAH MENENGAH ATAS (SMA)</div>' +
-            '<div style="font-size: 19px; font-weight: bold; letter-spacing: 1px; line-height: 1.2; text-transform: uppercase; margin-top: 2px;">ISLAM DAARUL ILMI DEPOK</div>' +
-            '<div style="font-size: 10px; font-weight: bold; line-height: 1.3; margin-top: 2px;">Kampung Parung Serab RT/RW: 007/003 Kel. Tirtajaya Kec. Sukmajaya</div>' +
-            '<div style="font-size: 10px; font-weight: bold; line-height: 1.3;">Kota Depok, Provinsi Jawa Barat 16412</div>' +
-            '<div style="font-size: 10px; font-weight: bold; line-height: 1.3;">Telp. 0821 1131 3536/ 0821 38 2525 73 (Admin)</div>' +
-          '</td>' +
-          '<td style="width: 85px; min-width: 85px; max-width: 85px; border: none; padding: 0;"></td>' +
-        '</tr>' +
-      '</table>' +
-      '<div style="border-top: 2.5px solid #000000; border-bottom: 1px solid #000000; height: 3px; margin-top: 4px; margin-bottom: 8px;"></div>' +
-    '</div>';
-
-    var ttdHtml = '<div class="ttd-container" style="display: flex; justify-content: space-between; margin-top: 16px; font-size: 10px; page-break-inside: avoid; break-inside: avoid;">' +
-      '<div class="ttd-box" style="width: 220px; text-align: center;">' +
-        '<p style="margin: 0;">Mengetahui,</p>' +
-        '<p style="margin: 2px 0 0 0;"><strong>Kepala Sekolah</strong></p>' +
-        '<div class="ttd-space" style="height: 38px;"></div>' +
-        '<p style="margin: 0;"><strong>( ........................................ )</strong></p>' +
-      '</div>' +
-      '<div class="ttd-box" style="width: 220px; text-align: center;">' +
-        '<p style="margin: 0;">Depok, ' + (tglCetak.indexOf(',') !== -1 ? tglCetak.split(',')[1].trim() : tglCetak) + '</p>' +
-        '<p style="margin: 2px 0 0 0;"><strong>Bagian Tata Usaha</strong></p>' +
-        '<div class="ttd-space" style="height: 38px;"></div>' +
-        '<p style="margin: 0;"><strong>( ........................................ )</strong></p>' +
-      '</div>' +
-    '</div>';
-
-    function renderDetailRow(r, no) {
-      var jamM = r.jam_masuk ? (r.jam_masuk + ' (' + (r.status_masuk || 'Tepat Waktu') + ')') : '--:--';
-      var jamP = r.jam_pulang ? (r.jam_pulang + ' (' + (r.status_pulang || 'Tepat Waktu') + ')') : '--:--';
-      var ket = r.alasan_masuk || r.alasan_pulang || '-';
-
-      return '<tr style="page-break-inside: avoid; break-inside: avoid;">' +
-        '<td style="text-align: center; padding: 3px 4px;">' + no + '</td>' +
-        '<td style="padding: 3px 6px;"><strong>' + (r.nama_guru || '-') + '</strong></td>' +
-        '<td style="text-align: center; padding: 3px 4px;">' + (r.tanggal || '-') + '</td>' +
-        '<td style="text-align: center; padding: 3px 4px;">' + jamM + '</td>' +
-        '<td style="text-align: center; padding: 3px 4px;">' + jamP + '</td>' +
-        '<td style="padding: 3px 6px;">' + ket + '</td>' +
-      '</tr>';
-    }
-
-    var tableHeaderHtml = '<thead>' +
-      '<tr>' +
-        '<th style="width: 35px; text-align: center; padding: 3.5px 4px;">No</th>' +
-        '<th style="width: 190px; text-align: left; padding: 3.5px 6px;">Nama Guru / Karyawan</th>' +
-        '<th style="width: 85px; text-align: center; padding: 3.5px 4px;">Tanggal</th>' +
-        '<th style="width: 140px; text-align: center; padding: 3.5px 4px;">Presensi Datang</th>' +
-        '<th style="width: 140px; text-align: center; padding: 3.5px 4px;">Presensi Pulang</th>' +
-        '<th style="text-align: left; padding: 3.5px 6px;">Keterangan / Alasan</th>' +
-      '</tr>' +
-    '</thead>';
-
-    var pagesHtmlList = [];
-    var CHUNK_SIZE = 22;
-
-    if (!isFilteredSingleGuru) {
-      // Halaman 1: Ringkasan Eksekutif & Komparasi 3 Periode + Tabel 1 (Ringkasan Persentase Guru)
-      var page1Content = kopSuratHtml +
-        '<div class="judul-laporan" style="text-align: center; font-size: 12px; font-weight: bold; text-transform: uppercase; margin: 4px 0 2px 0; color: #0f172a;">LAPORAN REKAPITULASI PRESENSI KEHADIRAN</div>' +
-        '<div class="sub-judul" style="text-align: center; font-size: 10.5px; font-weight: 600; color: #065f46; margin-bottom: 2px;">' + subJudul + '</div>' +
-        '<div class="sub-periode" style="text-align: center; font-size: 10px; font-weight: bold; color: #047857; margin-bottom: 2px;">' + labelPeriodeRekap + '</div>' +
-        '<div class="tgl-cetak" style="text-align: center; font-size: 9px; color: #64748b; margin-bottom: 8px;">Waktu Cetak: ' + tglCetak + '</div>' +
-        ringkasanBoxHtml +
-        tabelPersenPerGuruHtml;
-
-      if (!displayData || displayData.length === 0) {
-        page1Content += '<div style="text-align: center; color: #64748b; padding: 18px; font-size: 11px;">Tidak ada riwayat presensi pada periode ini.</div>' + ttdHtml;
-        pagesHtmlList.push(page1Content);
-      } else {
-        var totalDetailPages = Math.ceil(displayData.length / CHUNK_SIZE);
-        var totalAllPages = 1 + totalDetailPages;
-        page1Content += '<div style="text-align: right; font-size: 9.5px; color: #64748b; font-style: italic; margin-top: 6px;">* Detail riwayat presensi tercantum pada halaman berikutnya (Halaman 1 dari ' + totalAllPages + ') &rarr;</div>';
-        pagesHtmlList.push(page1Content);
-
-        // Halaman 2, 3, dst.: Log Presensi Terperinci (Penuh Sehalaman)
-        for (var c = 0; c < totalDetailPages; c++) {
-          var chunkRows = displayData.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
-          var currentPageNum = c + 2;
-          var isLastChunk = (c === totalDetailPages - 1);
-
-          var chunkHtml = '';
-          for (var rIdx = 0; rIdx < chunkRows.length; rIdx++) {
-            var globalNo = c * CHUNK_SIZE + rIdx + 1;
-            chunkHtml += renderDetailRow(chunkRows[rIdx], globalNo);
-          }
-
-          var pageDetailContent = '<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #065f46; padding-bottom: 4px; margin-bottom: 8px;">' +
-              '<span style="font-size: 10.5px; font-weight: bold; color: #065f46; text-transform: uppercase;">2. Detail Riwayat Presensi Lengkap (' + labelPeriodeRekap + ')</span>' +
-              '<span style="font-size: 9.5px; font-weight: 600; color: #64748b;">Halaman ' + currentPageNum + ' dari ' + totalAllPages + '</span>' +
-            '</div>' +
-            '<table>' + tableHeaderHtml + '<tbody>' + chunkHtml + '</tbody></table>';
-
-          if (isLastChunk) {
-            pageDetailContent += ttdHtml;
-          }
-          pagesHtmlList.push(pageDetailContent);
-        }
-      }
-    } else {
-      // Guru Tunggal
-      if (!displayData || displayData.length <= 14) {
-        var page1Content = kopSuratHtml +
-          '<div class="judul-laporan" style="text-align: center; font-size: 12px; font-weight: bold; text-transform: uppercase; margin: 4px 0 2px 0; color: #0f172a;">LAPORAN REKAPITULASI PRESENSI KEHADIRAN</div>' +
-          '<div class="sub-judul" style="text-align: center; font-size: 10.5px; font-weight: 600; color: #065f46; margin-bottom: 2px;">' + subJudul + '</div>' +
-          '<div class="sub-periode" style="text-align: center; font-size: 10px; font-weight: bold; color: #047857; margin-bottom: 2px;">' + labelPeriodeRekap + '</div>' +
-          '<div class="tgl-cetak" style="text-align: center; font-size: 9px; color: #64748b; margin-bottom: 8px;">Waktu Cetak: ' + tglCetak + '</div>' +
-          ringkasanBoxHtml +
-          '<div style="font-size: 10px; font-weight: bold; color: #065f46; margin-bottom: 4px; text-transform: uppercase;">Detail Riwayat Presensi (' + labelPeriodeRekap + ')</div>';
-
-        if (!displayData || displayData.length === 0) {
-          page1Content += '<div style="text-align: center; color: #64748b; padding: 15px; font-size: 11px;">Tidak ada riwayat presensi pada periode ini.</div>';
-        } else {
-          var rowsSingle = '';
-          for (var rIdx = 0; rIdx < displayData.length; rIdx++) {
-            rowsSingle += renderDetailRow(displayData[rIdx], rIdx + 1);
-          }
-          page1Content += '<table>' + tableHeaderHtml + '<tbody>' + rowsSingle + '</tbody></table>';
-        }
-        page1Content += ttdHtml;
-        pagesHtmlList.push(page1Content);
-      } else {
-        var firstChunk = displayData.slice(0, 10);
-        var remainingRows = displayData.slice(10);
-        var remainingDetailPages = Math.ceil(remainingRows.length / CHUNK_SIZE);
-        var totalSinglePages = 1 + remainingDetailPages;
-
-        var rowsFirstPage = '';
-        for (var rIdx = 0; rIdx < firstChunk.length; rIdx++) {
-          rowsFirstPage += renderDetailRow(firstChunk[rIdx], rIdx + 1);
-        }
-
-        var page1Content = kopSuratHtml +
-          '<div class="judul-laporan" style="text-align: center; font-size: 12px; font-weight: bold; text-transform: uppercase; margin: 4px 0 2px 0; color: #0f172a;">LAPORAN REKAPITULASI PRESENSI KEHADIRAN</div>' +
-          '<div class="sub-judul" style="text-align: center; font-size: 10.5px; font-weight: 600; color: #065f46; margin-bottom: 2px;">' + subJudul + '</div>' +
-          '<div class="sub-periode" style="text-align: center; font-size: 10px; font-weight: bold; color: #047857; margin-bottom: 2px;">' + labelPeriodeRekap + '</div>' +
-          '<div class="tgl-cetak" style="text-align: center; font-size: 9px; color: #64748b; margin-bottom: 8px;">Waktu Cetak: ' + tglCetak + '</div>' +
-          ringkasanBoxHtml +
-          '<div style="font-size: 10px; font-weight: bold; color: #065f46; margin-bottom: 4px; text-transform: uppercase;">Detail Riwayat Presensi (' + labelPeriodeRekap + ') - Halaman 1 dari ' + totalSinglePages + '</div>' +
-          '<table>' + tableHeaderHtml + '<tbody>' + rowsFirstPage + '</tbody></table>' +
-          '<div style="text-align: right; font-size: 9px; color: #64748b; font-style: italic;">* Bersambung ke halaman berikutnya &rarr;</div>';
-
-        pagesHtmlList.push(page1Content);
-
-        for (var c = 0; c < remainingDetailPages; c++) {
-          var chunkRows = remainingRows.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
-          var currentPageNum = c + 2;
-          var isLastChunk = (c === remainingDetailPages - 1);
-
-          var chunkHtml = '';
-          for (var rIdx = 0; rIdx < chunkRows.length; rIdx++) {
-            var globalNo = 10 + c * CHUNK_SIZE + rIdx + 1;
-            chunkHtml += renderDetailRow(chunkRows[rIdx], globalNo);
-          }
-
-          var pageDetailContent = '<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #065f46; padding-bottom: 4px; margin-bottom: 8px;">' +
-              '<span style="font-size: 10.5px; font-weight: bold; color: #065f46; text-transform: uppercase;">Detail Riwayat Presensi - Lanjutan</span>' +
-              '<span style="font-size: 9.5px; font-weight: 600; color: #64748b;">Halaman ' + currentPageNum + ' dari ' + totalSinglePages + '</span>' +
-            '</div>' +
-            '<table>' + tableHeaderHtml + '<tbody>' + chunkHtml + '</tbody></table>';
-
-          if (isLastChunk) {
-            pageDetailContent += ttdHtml;
-          }
-          pagesHtmlList.push(pageDetailContent);
-        }
-      }
-    }
-
-    var fullPagesWrappedHtml = pagesHtmlList.map(function(pageContent, idx) {
-      var isLast = (idx === pagesHtmlList.length - 1);
-      var pageBreakHtml = isLast ? '' : '<div class="html2pdf__page-break"></div>';
-      return '<div class="pdf-page" style="width: 1060px; min-width: 1060px; max-width: 1060px; box-sizing: border-box; padding: 10px 14px; background: #ffffff; color: #1e293b; page-break-inside: avoid; break-inside: avoid;">' +
-        pageContent +
-      '</div>' + pageBreakHtml;
-    }).join('');
-
-    var htmlDoc = '<!DOCTYPE html>' +
-      '<html lang="id"><head><meta charset="UTF-8"><title>' + namaFileDownload + '</title>' +
-      '<style>' +
-      '* { box-sizing: border-box; }' +
-      'body { font-family: "Segoe UI", Arial, sans-serif; padding: 0; margin: 0; color: #1e293b; line-height: 1.4; }' +
-      '.pdf-page { width: 1060px; min-width: 1060px; max-width: 1060px; margin: 0 auto; padding: 15px 20px; page-break-inside: avoid; break-inside: avoid; }' +
-      '.kop { margin-bottom: 12px; }' +
-      '.judul-laporan { text-align: center; font-size: 14px; font-weight: bold; text-transform: uppercase; margin: 6px 0 2px 0; color: #0f172a; }' +
-      '.sub-judul { text-align: center; font-size: 12px; font-weight: 600; color: #065f46; margin-bottom: 2px; }' +
-      '.sub-periode { text-align: center; font-size: 11px; font-weight: bold; color: #047857; margin-bottom: 3px; }' +
-      '.tgl-cetak { text-align: center; font-size: 10px; color: #64748b; margin-bottom: 12px; }' +
-      '.box-komparasi { background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }' +
-      'table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 12px; }' +
-      'th, td { border: 1px solid #cbd5e1; padding: 4.5px 7px; vertical-align: middle; }' +
-      'th { background-color: #f1f5f9; color: #0f172a; text-transform: uppercase; font-size: 9px; font-weight: bold; }' +
-      'tr:nth-child(even) { background-color: #f8fafc; }' +
-      '.ttd-container { display: flex; justify-content: space-between; margin-top: 25px; font-size: 11px; page-break-inside: avoid; break-inside: avoid; }' +
-      '.ttd-box { width: 220px; text-align: center; }' +
-      '.ttd-space { height: 45px; }' +
-      '@media print { @page { size: A4 landscape; margin: 8mm; } body { padding: 0; } .pdf-page { width: 100%; padding: 0; } }' +
-      '</style></head><body>' +
-      fullPagesWrappedHtml +
-      '<script>window.onload = function() { window.print(); };<\/script>' +
-      '</body></html>';
-
-    // Langsung Download Berkas PDF ke Perangkat jika html2pdf tersedia
-    showNotif('Mengunduh PDF', 'Sedang menyiapkan berkas PDF (' + namaFileDownload + '.pdf)...', true);
+    showNotif('Mengunduh PDF', 'Sedang menyiapkan berkas PDF (' + pdfData.namaFileDownload + '.pdf)...', true);
 
     if (window.html2pdf) {
-      var fullHtmlToRender = '<div style="width: 1060px; min-width: 1060px; max-width: 1060px; margin: 0 auto; font-family: \'Segoe UI\', Arial, sans-serif; color: #1e293b; background: #ffffff;">' +
-        '<style>' +
-        '* { box-sizing: border-box; }' +
-        '.pdf-page { width: 1060px; min-width: 1060px; max-width: 1060px; margin: 0 auto; box-sizing: border-box; padding: 10px 14px; background: #ffffff; color: #1e293b; page-break-inside: avoid; break-inside: avoid; }' +
-        '.kop { margin-bottom: 12px; }' +
-        '.judul-laporan { text-align: center; font-size: 13px; font-weight: bold; text-transform: uppercase; margin: 6px 0 2px 0; color: #0f172a; }' +
-        '.sub-judul { text-align: center; font-size: 11px; font-weight: 600; color: #065f46; margin-bottom: 2px; }' +
-        '.sub-periode { text-align: center; font-size: 11px; font-weight: bold; color: #047857; margin-bottom: 3px; }' +
-        '.tgl-cetak { text-align: center; font-size: 10px; color: #64748b; margin-bottom: 12px; }' +
-        '.box-komparasi { background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }' +
-        'table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 12px; }' +
-        'tr { page-break-inside: avoid; break-inside: avoid; }' +
-        'th, td { border: 1px solid #cbd5e1; padding: 4.5px 7px; vertical-align: middle; }' +
-        'th { background-color: #f1f5f9; color: #0f172a; text-transform: uppercase; font-size: 9px; font-weight: bold; }' +
-        'tr:nth-child(even) { background-color: #f8fafc; }' +
-        '.ttd-container { display: flex; justify-content: space-between; margin-top: 25px; font-size: 11px; page-break-inside: avoid; break-inside: avoid; }' +
-        '.ttd-box { width: 220px; text-align: center; }' +
-        '.ttd-space { height: 45px; }' +
-        '</style>' + fullPagesWrappedHtml + '</div>';
-
-      var opt = {
-        margin: [8, 8, 8, 8],
-        filename: namaFileDownload + '.pdf',
-        image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: {
-          scale: 1.5,
-          useCORS: true,
-          allowTaint: true,
-          logging: false,
-          scrollX: 0,
-          scrollY: 0,
-          windowWidth: 1080
-        },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
-        pagebreak: { mode: ['legacy'] }
-      };
-
-      html2pdf().set(opt).from(fullHtmlToRender).save().then(function() {
-        showNotif('Unduh Berhasil', 'Berkas PDF (' + namaFileDownload + '.pdf) berhasil diunduh ke folder Downloads Anda.', true);
+      return html2pdf().set(pdfData.opt).from(pdfData.fullHtmlToRender).save().then(function() {
+        setExportButtonBusy('btnDownloadPdf', false);
+        showNotif('Unduh Berhasil', 'Berkas PDF (' + pdfData.namaFileDownload + '.pdf) berhasil diunduh ke folder Downloads Anda.', true);
       }).catch(function(err) {
         console.error('html2pdf fallback to print:', err);
-        fallbackPrintWindow(htmlDoc);
+        setExportButtonBusy('btnDownloadPdf', false);
+        fallbackPrintWindow(pdfData.htmlDoc);
       });
     } else {
-      fallbackPrintWindow(htmlDoc);
+      setExportButtonBusy('btnDownloadPdf', false);
+      fallbackPrintWindow(pdfData.htmlDoc);
     }
   }).catch(function(err) {
+    setExportButtonBusy('btnDownloadPdf', false);
     showNotif('Gagal Membuka Dokumen', 'Terjadi kesalahan: ' + (err.message || err), false);
   });
 }
 
 function downloadRekapCsv() {
-  var sb = typeof getSupabase === 'function' ? getSupabase() : null;
-  var selGuru = document.getElementById('filterGuru');
-  var selectedGuruId = (selGuru && selGuru.value) ? selGuru.value : 'ALL';
-  var selectedGuruName = (selGuru && selGuru.selectedIndex >= 0 && selectedGuruId !== 'ALL') ? selGuru.options[selGuru.selectedIndex].text : '';
-  var searchVal = document.getElementById('searchAdminRekap') ? document.getElementById('searchAdminRekap').value.trim() : '';
-
-  var fetchPromise;
-  if (sb) {
-    var query = sb.from('absensi').select('*').order('created_at', { ascending: false }).limit(10000);
-    if (selectedGuruId !== 'ALL') {
-      query = query.eq('id_user', selectedGuruId);
-    }
-    if (searchVal) {
-      query = query.ilike('nama_guru', '%' + searchVal + '%');
-    }
-    fetchPromise = query;
-  } else {
-    var filtered = cachedRekapData || [];
-    if (selectedGuruId !== 'ALL') {
-      filtered = filtered.filter(function(r) { return r.id_user === selectedGuruId || r.nama_guru === selectedGuruName; });
-    }
-    if (searchVal) {
-      filtered = filtered.filter(function(r) { return (r.nama_guru || '').toLowerCase().indexOf(searchVal.toLowerCase()) !== -1; });
-    }
-    fetchPromise = Promise.resolve({ data: filtered });
-  }
-
-  fetchPromise.then(function(res) {
-    var data = (res && res.data && res.data.length > 0) ? res.data : (res && Array.isArray(res)) ? res : [];
-    var selRange = document.getElementById('filterRange');
-    var currentRange = (selRange && selRange.value) ? selRange.value : (stateAdmin.range || 'bulanan');
-    var period = getSelectedPeriod();
-    var periodInfo = buildRangePeriodInfo(currentRange, period);
-
-    var displayData = (currentRange && currentRange !== 'all')
-      ? filterRecordsByRange(data, currentRange, period.month, period.year)
-      : data;
-
-    if (!displayData || displayData.length === 0) {
-      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + periodInfo.label + '.', false);
+  setExportButtonBusy('btnDownloadCsv', true, 'Menyiapkan...');
+  fetchRekapExportBundle().then(function(bundle) {
+    if (bundle.empty) {
+      setExportButtonBusy('btnDownloadCsv', false);
+      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + bundle.periodInfo.label + '.', false);
       return;
     }
 
-    var namaGuruClean = selectedGuruName ? selectedGuruName.replace(/[^a-zA-Z0-9]/g, '_') : 'Semua_Guru';
-    var namaFileDownload = 'Rekap_Presensi_' + namaGuruClean + '_' + periodInfo.slug;
-
-    // OPSI 1: Format Asli Microsoft Excel (.xlsx) dengan SheetJS (Rapi per kolom)
     if (window.XLSX && XLSX.utils) {
-      var rowsFormatted = displayData.map(function(r, idx) {
-        return {
-          'No': idx + 1,
-          'ID Absensi': r.id_absen || '',
-          'Nama Guru / Karyawan': r.nama_guru || '',
-          'Tanggal': r.tanggal || '',
-          'Jam Datang': r.jam_masuk || '-',
-          'Status Datang': r.status_masuk || '-',
-          'Jam Pulang': r.jam_pulang || '-',
-          'Status Pulang': r.status_pulang || '-',
-          'Alasan / Keterangan': (r.alasan_masuk || '') + (r.alasan_pulang ? ' | ' + r.alasan_pulang : '') || '-',
-          'Link Foto Selfie Datang': r.foto_masuk || '-',
-          'Link Foto Selfie Pulang': r.foto_pulang || '-'
-        };
+      var excelData = buildRekapExcelWorkbook(bundle.displayData, {
+        guruId: bundle.selectedGuruId,
+        guruName: bundle.selectedGuruName,
+        allSource: bundle.allSource,
+        period: bundle.period,
+        periodInfo: bundle.periodInfo
       });
 
-      var ws = XLSX.utils.json_to_sheet(rowsFormatted);
-
-      // Auto-fit Column Widths (Lebar kolom pas dan rapi)
-      var colWidths = [
-        { wch: 6 },   // No
-        { wch: 22 },  // ID Absensi
-        { wch: 28 },  // Nama Guru
-        { wch: 14 },  // Tanggal
-        { wch: 12 },  // Jam Datang
-        { wch: 16 },  // Status Datang
-        { wch: 12 },  // Jam Pulang
-        { wch: 16 },  // Status Pulang
-        { wch: 30 },  // Alasan / Keterangan
-        { wch: 45 },  // Link Foto Datang
-        { wch: 45 }   // Link Foto Pulang
-      ];
-      ws['!cols'] = colWidths;
-
-      var wb = XLSX.utils.book_new();
-      var sheetName = selectedGuruName ? selectedGuruName.slice(0, 30) : 'Log Presensi';
-      XLSX.utils.book_append_sheet(wb, ws, sheetName);
-
-      // Tambahkan Sheet 2: Ringkasan Persentase Multi-Periode (Mingguan, Bulan Terpilih, Tahun Terpilih)
-      var allSource = (cachedRekapData && cachedRekapData.length > 0) ? cachedRekapData : data;
-      var tripleStats = calculateTriplePeriodStats(allSource, cachedGuruList, cachedIzinList, period.month, period.year);
-      var labelBulanExcel = period.monthName + ' ' + period.year;
-      var labelTahunExcel = String(period.year);
-
-      var rowsPersen = tripleStats.combinedGuruList.map(function(t, idx) {
-        var rowObj = {
-          'No': idx + 1,
-          'Nama Guru / Karyawan': t.nama_guru,
-          'Kehadiran Minggu Ini (%)': t.minggu.persenHadir + '%',
-          'Rasio Minggu Ini': t.minggu.totalHadir + ' / ' + t.minggu.hariEfektif + ' Hari',
-          'Izin (Minggu)': t.minggu.totalIzin + ' Hari',
-          'Tidak Absen (Minggu)': t.minggu.totalTidakHadir + ' Hari'
-        };
-        rowObj['Kehadiran ' + labelBulanExcel + ' (%)'] = t.bulan.persenHadir + '%';
-        rowObj['Rasio ' + labelBulanExcel] = t.bulan.totalHadir + ' / ' + t.bulan.hariEfektif + ' Hari';
-        rowObj['Izin (' + labelBulanExcel + ')'] = t.bulan.totalIzin + ' Hari';
-        rowObj['Tidak Absen (' + labelBulanExcel + ')'] = t.bulan.totalTidakHadir + ' Hari';
-        rowObj['Kehadiran Tahun ' + labelTahunExcel + ' (%)'] = t.tahun.persenHadir + '%';
-        rowObj['Rasio Tahun ' + labelTahunExcel] = t.tahun.totalHadir + ' / ' + t.tahun.hariEfektif + ' Hari';
-        rowObj['Izin (Tahun ' + labelTahunExcel + ')'] = t.tahun.totalIzin + ' Hari';
-        rowObj['Tidak Absen (Tahun ' + labelTahunExcel + ')'] = t.tahun.totalTidakHadir + ' Hari';
-        rowObj['Tepat Waktu (' + labelBulanExcel + ')'] = t.bulan.tepatCount;
-        rowObj['Terlambat (' + labelBulanExcel + ')'] = t.bulan.lambatCount;
-        return rowObj;
-      });
-
-      // Baris total kolektif seluruh guru
-      var totalRowObj = {
-        'No': '',
-        'Nama Guru / Karyawan': 'TOTAL KOLEKTIF SELURUH GURU',
-        'Kehadiran Minggu Ini (%)': tripleStats.statsMinggu.persenKolektif + '%',
-        'Rasio Minggu Ini': tripleStats.statsMinggu.totalAktualHadir + ' / ' + tripleStats.statsMinggu.totalTargetSesi + ' Sesi',
-        'Izin (Minggu)': tripleStats.statsMinggu.totalAktualIzin + ' Sesi',
-        'Tidak Absen (Minggu)': tripleStats.statsMinggu.totalTidakAbsenSesi + ' Sesi'
-      };
-      totalRowObj['Kehadiran ' + labelBulanExcel + ' (%)'] = tripleStats.statsBulan.persenKolektif + '%';
-      totalRowObj['Rasio ' + labelBulanExcel] = tripleStats.statsBulan.totalAktualHadir + ' / ' + tripleStats.statsBulan.totalTargetSesi + ' Sesi';
-      totalRowObj['Izin (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalAktualIzin + ' Sesi';
-      totalRowObj['Tidak Absen (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalTidakAbsenSesi + ' Sesi';
-      totalRowObj['Kehadiran Tahun ' + labelTahunExcel + ' (%)'] = tripleStats.statsTahun.persenKolektif + '%';
-      totalRowObj['Rasio Tahun ' + labelTahunExcel] = tripleStats.statsTahun.totalAktualHadir + ' / ' + tripleStats.statsTahun.totalTargetSesi + ' Sesi';
-      totalRowObj['Izin (Tahun ' + labelTahunExcel + ')'] = tripleStats.statsTahun.totalAktualIzin + ' Sesi';
-      totalRowObj['Tidak Absen (Tahun ' + labelTahunExcel + ')'] = tripleStats.statsTahun.totalTidakAbsenSesi + ' Sesi';
-      totalRowObj['Tepat Waktu (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalTepat;
-      totalRowObj['Terlambat (' + labelBulanExcel + ')'] = tripleStats.statsBulan.totalLambat;
-      rowsPersen.push(totalRowObj);
-
-      var wsPersen = XLSX.utils.json_to_sheet(rowsPersen);
-      wsPersen['!cols'] = [
-        { wch: 6 },   // No
-        { wch: 32 },  // Nama Guru
-        { wch: 22 },  // % Minggu
-        { wch: 18 },  // Rasio Minggu
-        { wch: 14 },  // Izin Minggu
-        { wch: 18 },  // Tdk Absen Minggu
-        { wch: 22 },  // % Bulan
-        { wch: 18 },  // Rasio Bulan
-        { wch: 14 },  // Izin Bulan
-        { wch: 18 },  // Tdk Absen Bulan
-        { wch: 22 },  // % Tahun
-        { wch: 18 },  // Rasio Tahun
-        { wch: 14 },  // Izin Tahun
-        { wch: 18 },  // Tdk Absen Tahun
-        { wch: 18 },  // Tepat Waktu
-        { wch: 18 }   // Terlambat
-      ];
-      XLSX.utils.book_append_sheet(wb, wsPersen, 'Persentase Kehadiran');
-
-      XLSX.writeFile(wb, namaFileDownload + '.xlsx');
-
-      showNotif('Unduh Berhasil', 'Berkas Excel (.xlsx) ' + (selectedGuruName ? 'untuk ' + selectedGuruName : 'semua guru') + ' berhasil diunduh.', true);
+      XLSX.writeFile(excelData.wb, excelData.namaFileDownload + '.xlsx');
+      setExportButtonBusy('btnDownloadCsv', false);
+      showNotif('Unduh Berhasil', 'Berkas Excel (.xlsx) ' + (bundle.selectedGuruName ? 'untuk ' + bundle.selectedGuruName : 'semua guru') + ' berhasil diunduh.', true);
       return;
     }
 
-    // OPSI 2: Fallback CSV Kompatibel Indonesia (Semicolon ; Delimiter + sep=;)
+    var namaGuruClean = bundle.selectedGuruName ? sanitizeFilenamePart(bundle.selectedGuruName) : 'Semua_Guru';
+    var namaFileDownload = 'Rekap_Presensi_' + namaGuruClean + '_' + bundle.periodInfo.slug;
     var headers = ['No', 'ID Absensi', 'Nama Guru', 'Tanggal', 'Jam Datang', 'Status Datang', 'Jam Pulang', 'Status Pulang', 'Alasan', 'Foto Datang', 'Foto Pulang'];
     var rows = ['sep=;', headers.join(';')];
 
-    displayData.forEach(function(r, idx) {
+    bundle.displayData.forEach(function(r, idx) {
       var row = [
         idx + 1,
         '"' + (r.id_absen || '') + '"',
@@ -2031,19 +2046,119 @@ function downloadRekapCsv() {
     });
 
     var csvContent = '\uFEFF' + rows.join('\r\n');
-    var blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    var url = URL.createObjectURL(blob);
-    var link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', namaFileDownload + '.csv');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
+    triggerBlobDownload(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }), namaFileDownload + '.csv');
+    setExportButtonBusy('btnDownloadCsv', false);
     showNotif('Unduh Berhasil', 'Berkas tabel presensi berhasil diunduh.', true);
   }).catch(function(err) {
+    setExportButtonBusy('btnDownloadCsv', false);
     showNotif('Gagal Unduh', 'Terjadi kesalahan: ' + (err.message || err), false);
+  });
+}
+
+function downloadRekapZipExcel() {
+  if (!window.JSZip || !window.XLSX || !XLSX.utils) {
+    showNotif('Modul Belum Siap', 'Library JSZip atau Excel belum termuat. Silakan refresh halaman.', false);
+    return;
+  }
+
+  setExportButtonBusy('btnDownloadZipExcel', true, 'Mengemas ZIP...');
+  fetchRekapExportBundle().then(function(bundle) {
+    if (bundle.empty) {
+      setExportButtonBusy('btnDownloadZipExcel', false);
+      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + bundle.periodInfo.label + '.', false);
+      return;
+    }
+
+    var groups = groupRekapRecordsByGuru(bundle.displayData);
+    var zip = new JSZip();
+
+    groups.forEach(function(g, idx) {
+      var prefixNo = ('00' + (idx + 1)).slice(-2);
+      var cleanName = sanitizeFilenamePart(g.nama_guru);
+      var fileBase = prefixNo + '_' + cleanName + '_' + bundle.periodInfo.slug;
+      var excelData = buildRekapExcelWorkbook(g.records, {
+        guruId: g.id_user,
+        guruName: g.nama_guru,
+        allSource: bundle.allSource,
+        period: bundle.period,
+        periodInfo: bundle.periodInfo,
+        customFileName: fileBase
+      });
+      var arrayBuf = XLSX.write(excelData.wb, { bookType: 'xlsx', type: 'array' });
+      zip.file(fileBase + '.xlsx', arrayBuf);
+    });
+
+    var zipFilename = 'Rekap_Per_Guru_' + bundle.periodInfo.slug + '_Excel.zip';
+    return zip.generateAsync({ type: 'blob' }).then(function(zipBlob) {
+      triggerBlobDownload(zipBlob, zipFilename);
+      setExportButtonBusy('btnDownloadZipExcel', false);
+      showNotif('ZIP Excel Berhasil', groups.length + ' file Excel per guru berhasil dikemas ke ' + zipFilename + '.', true);
+    });
+  }).catch(function(err) {
+    setExportButtonBusy('btnDownloadZipExcel', false);
+    showNotif('Gagal Mengemas ZIP Excel', 'Terjadi kesalahan: ' + (err.message || err), false);
+  });
+}
+
+function downloadRekapZipPdf() {
+  if (!window.JSZip || !window.html2pdf) {
+    showNotif('Modul Belum Siap', 'Library JSZip atau html2pdf belum termuat. Silakan refresh halaman.', false);
+    return;
+  }
+
+  setExportButtonBusy('btnDownloadZipPdf', true, 'Memproses PDF...');
+  fetchRekapExportBundle().then(function(bundle) {
+    if (bundle.empty) {
+      setExportButtonBusy('btnDownloadZipPdf', false);
+      showNotif('Data Kosong', 'Tidak ada data presensi pada periode ' + bundle.periodInfo.label + '.', false);
+      return;
+    }
+
+    var groups = groupRekapRecordsByGuru(bundle.displayData);
+    var zip = new JSZip();
+    var total = groups.length;
+
+    showNotif('Menyiapkan ZIP PDF', 'Memproses PDF 1 dari ' + total + ' guru (' + groups[0].nama_guru + ')...', true);
+
+    var chain = Promise.resolve();
+    groups.forEach(function(g, idx) {
+      chain = chain.then(function() {
+        var msgEl = document.getElementById('notifMessage');
+        if (msgEl) {
+          msgEl.innerText = 'Memproses PDF ' + (idx + 1) + ' dari ' + total + ' (' + g.nama_guru + ')...';
+        }
+        var prefixNo = ('00' + (idx + 1)).slice(-2);
+        var cleanName = sanitizeFilenamePart(g.nama_guru);
+        var fileBase = prefixNo + '_' + cleanName + '_' + bundle.periodInfo.slug;
+
+        var pdfData = buildRekapPdfBundle(g.records, {
+          guruId: g.id_user,
+          guruName: g.nama_guru,
+          allSource: bundle.allSource,
+          period: bundle.period,
+          periodInfo: bundle.periodInfo,
+          customFileName: fileBase
+        });
+
+        return html2pdf().set(pdfData.opt).from(pdfData.fullHtmlToRender).outputPdf('blob').then(function(pdfBlob) {
+          zip.file(fileBase + '.pdf', pdfBlob);
+        });
+      });
+    });
+
+    var zipFilename = 'Rekap_Per_Guru_' + bundle.periodInfo.slug + '_PDF.zip';
+    return chain.then(function() {
+      var msgEl = document.getElementById('notifMessage');
+      if (msgEl) msgEl.innerText = 'Mengemas ' + total + ' berkas PDF ke dalam arsip ZIP...';
+      return zip.generateAsync({ type: 'blob' });
+    }).then(function(zipBlob) {
+      triggerBlobDownload(zipBlob, zipFilename);
+      setExportButtonBusy('btnDownloadZipPdf', false);
+      showNotif('ZIP PDF Berhasil', total + ' berkas PDF per guru berhasil dikemas ke ' + zipFilename + '.', true);
+    });
+  }).catch(function(err) {
+    setExportButtonBusy('btnDownloadZipPdf', false);
+    showNotif('Gagal Mengemas ZIP PDF', 'Terjadi kesalahan: ' + (err.message || err), false);
   });
 }
 
