@@ -1509,15 +1509,37 @@ function fetchRekapExportBundle() {
       period: period,
       periodInfo: periodInfo,
       selectedGuruId: selectedGuruId,
-      selectedGuruName: selectedGuruName
+      selectedGuruName: selectedGuruName,
+      searchVal: searchVal
     };
   });
 }
 
-function groupRekapRecordsByGuru(records) {
+function groupRekapRecordsByGuru(records, guruList, selectedGuruId, searchVal) {
   var map = {};
+  var nameIndex = {};
+  var q = String(searchVal || '').trim().toLowerCase();
+
+  (guruList || []).forEach(function(g) {
+    if (selectedGuruId && selectedGuruId !== 'ALL' && g.id_user !== selectedGuruId) return;
+    if (q && (g.nama_guru || '').toLowerCase().indexOf(q) === -1) return;
+    var key = g.id_user || ('NAMA_' + (g.nama_guru || 'Guru'));
+    map[key] = {
+      id_user: g.id_user || key,
+      nama_guru: g.nama_guru || 'Guru',
+      records: []
+    };
+    if (g.nama_guru) {
+      nameIndex[g.nama_guru.trim().toLowerCase()] = key;
+    }
+  });
+
   (records || []).forEach(function(r) {
     var key = r.id_user || ('NAMA_' + (r.nama_guru || 'Guru'));
+    if (!map[key] && r.nama_guru) {
+      var byNameKey = nameIndex[r.nama_guru.trim().toLowerCase()];
+      if (byNameKey && map[byNameKey]) key = byNameKey;
+    }
     if (!map[key]) {
       map[key] = {
         id_user: r.id_user || key,
@@ -1868,7 +1890,7 @@ function buildRekapExcelWorkbook(displayData, opts) {
   var namaGuruClean = guruName ? sanitizeFilenamePart(guruName) : 'Semua_Guru';
   var namaFileDownload = opts.customFileName || ('Rekap_Presensi_' + namaGuruClean + '_' + periodInfo.slug);
 
-  var rowsFormatted = displayData.map(function(r, idx) {
+  var rowsFormatted = (displayData || []).map(function(r, idx) {
     return {
       'No': idx + 1,
       'ID Absensi': r.id_absen || '',
@@ -1883,6 +1905,22 @@ function buildRekapExcelWorkbook(displayData, opts) {
       'Link Foto Selfie Pulang': r.foto_pulang || '-'
     };
   });
+
+  if (rowsFormatted.length === 0) {
+    rowsFormatted.push({
+      'No': '-',
+      'ID Absensi': '-',
+      'Nama Guru / Karyawan': guruName || '-',
+      'Tanggal': '-',
+      'Jam Datang': '-',
+      'Status Datang': '-',
+      'Jam Pulang': '-',
+      'Status Pulang': '-',
+      'Alasan / Keterangan': 'Tidak ada riwayat presensi pada periode ini',
+      'Link Foto Selfie Datang': '-',
+      'Link Foto Selfie Pulang': '-'
+    });
+  }
 
   var ws = XLSX.utils.json_to_sheet(rowsFormatted);
   ws['!cols'] = [
@@ -2069,7 +2107,7 @@ function downloadRekapZipExcel() {
       return;
     }
 
-    var groups = groupRekapRecordsByGuru(bundle.displayData);
+    var groups = groupRekapRecordsByGuru(bundle.displayData, cachedGuruList, bundle.selectedGuruId, bundle.searchVal);
     var zip = new JSZip();
 
     groups.forEach(function(g, idx) {
@@ -2114,7 +2152,7 @@ function downloadRekapZipPdf() {
       return;
     }
 
-    var groups = groupRekapRecordsByGuru(bundle.displayData);
+    var groups = groupRekapRecordsByGuru(bundle.displayData, cachedGuruList, bundle.selectedGuruId, bundle.searchVal);
     var zip = new JSZip();
     var total = groups.length;
 
